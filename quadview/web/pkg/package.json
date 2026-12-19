@@ -1,0 +1,16 @@
+{
+  "name": "quadparse",
+  "type": "module",
+  "description": "Client-side parsers for Quake 1 archives and assets (PAK, ZIP, BSP, MDL, LMP, WAL)",
+  "version": "0.1.0",
+  "files": [
+    "quadparse_bg.wasm",
+    "quadparse.js",
+    "quadparse.d.ts"
+  ],
+  "main": "quadparse.js",
+  "types": "quadparse.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}
