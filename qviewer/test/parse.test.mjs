@@ -97,20 +97,73 @@ for (const name of wadNames.slice(0, 1)) {
 
 }
 
-// BSP2 + 2PSB test (Arcane Dimensions map + synthetic big-endian variant)
+// BSP2 + BSP2-RMQ ("2PSB" magic, same little-endian data) tests
 import { fileURLToPath as __f } from 'url';
 import fs2 from 'fs';
-for (const f of ['ad_candles.bsp', 'ad_candles_2psb.bsp']) {
-  const p = fileURLToPath(new URL('../testdata/' + f, import.meta.url));
-  if (!fs2.existsSync(p)) { console.log('BSP2 test skipped (no ' + f + ')'); continue; }
-  const { json, bin } = callBin(E.qview_parse_bsp, fs2.readFileSync(p));
-  if (json.error) { console.error('BSP2 FAIL', f, json.error); process.exitCode = 1; continue; }
-  const sum = json.textures.reduce((a, t) => a + (t.pct || 0), 0);
-  console.log(`BSP2 ok: ${f} format=${json.format} faces=${json.numFaces} textures=${json.numTextures} pctSum=${sum.toFixed(2)}`);
+const a = callJson(E.qview_parse_bsp, fs2.readFileSync(fileURLToPath(new URL('../testdata/ad_candles.bsp', import.meta.url))));
+{
+  const p2 = fileURLToPath(new URL('../testdata/ad_candles_2psb.bsp', import.meta.url));
+  if (fs2.existsSync(p2)) {
+    const { json: b } = callBin(E.qview_parse_bsp, fs2.readFileSync(p2));
+    if (b.error) { console.error('2PSB FAIL', b.error); process.exitCode = 1; }
+    else {
+      const same = b.numFaces === a.numFaces && b.geo.idxCount === a.geo.idxCount && Math.abs(b.totalArea - a.totalArea) < 0.01;
+      console.log(`BSP2-RMQ ok: format=${b.format} faces=${b.numFaces} idx=${b.geo.idxCount} matches-bsp2=${same}`);
+      if (!same) process.exitCode = 1;
+    }
+  }
+}
+console.log(`BSP2 ok: format=${a.format} faces=${a.numFaces} pctSum=${a.textures.reduce((x,t)=>x+(t.pct||0),0).toFixed(2)}`);
+// BSP + .lit
+if (fs2.existsSync(fileURLToPath(new URL('../testdata/ad_candles.lit', import.meta.url)))) {
+  const bsp = fs2.readFileSync(fileURLToPath(new URL('../testdata/ad_candles.bsp', import.meta.url)));
+  const lit = fs2.readFileSync(fileURLToPath(new URL('../testdata/ad_candles.lit', import.meta.url)));
+  const bp = E.qview_alloc(bsp.length); new Uint8Array(E.memory.buffer, bp, bsp.length).set(bsp);
+  const lp = E.qview_alloc(lit.length); new Uint8Array(E.memory.buffer, lp, lit.length).set(lit);
+  const r = E.qview_parse_bsp_lit(bp, bsp.length, lp, lit.length);
+  const j = JSON.parse(new TextDecoder().decode(new Uint8Array(E.memory.buffer, r)).split('\0')[0]);
+  if (j.error) { console.error('LIT FAIL', j.error); process.exitCode = 1; }
+  else console.log(`LIT ok: hasLit=${j.geo.hasLit} lightOffset=${j.geo.lightOffset}`);
+}
+// SPR
+let __pak = null, __pakInfo = null;
+const getEntry2 = name => {
+  if (!__pak) {
+    __pak = fs.readFileSync(pakPath);
+    __pakInfo = callJson(E.qview_parse_pak, __pak);
+    if (__pakInfo.error) throw new Error(__pakInfo.error);
+  }
+  const e = __pakInfo.entries.find(x => x.name === name);
+  return __pak.slice(e.offset, e.offset + e.size);
+};
+for (const name of ['progs/s_bubble.spr', 'progs/s_explod.spr']) {
+  const { json: sj } = callBin(E.qview_parse_spr, getEntry2(name));
+  if (sj.error) { console.error('SPR FAIL', name, sj.error); process.exitCode = 1; }
+  else console.log(`SPR ok: ${name} frames=${sj.numframes} (${sj.frames.length} total) ${sj.frames[0].width}x${sj.frames[0].height}`);
+}
+// DEM
+{
+  const { json: dj, bin: dbin } = callBin(E.qview_parse_dem, getEntry2('demo1.dem'));
+  if (dj.error) { console.error('DEM FAIL', dj.error); process.exitCode = 1; }
+  else console.log(`DEM ok: map=${dj.mapPath} level="${dj.levelname}" samples=${dj.numSamples} duration=${dj.duration}s bin=${dbin.length}`);
+}
+// PROGS
+{
+  const { json: pj, bin: pbin } = callBin(E.qview_parse_progs, getEntry2('progs.dat'));
+  if (pj.error) { console.error('PROGS FAIL', pj.error); process.exitCode = 1; }
+  else {
+    const named = pj.functions.filter(f => f.firstStatement >= 0 && f.name).length;
+    console.log(`PROGS ok: functions=${pj.numFunctions} statements=${pj.numStatements} named=${named} builtins=${pj.builtinFunctions.length} stmtbin=${pbin.length}`);
+    if (named < 1000) process.exitCode = 1;
+  }
 }
 
-// ZIP test: zip up the testdata dir? Just test quake_1.zip listing on a slice
-const zipBuf = fs.readFileSync('/tmp/quake_1.zip');
-const zipInfo = callJson(E.qview_parse_zip, zipBuf);
-if (zipInfo.error) { console.error('ZIP FAIL', zipInfo.error); }
-else console.log('ZIP ok, entries:', zipInfo.entries.map(e => e.name).join(', '));
+// ZIP test (fixture.zip from the e2e fixtures)
+const zipPath = fileURLToPath(new URL('../dist/fixture.zip', import.meta.url));
+if (fs.existsSync(zipPath)) {
+  const zipInfo = callJson(E.qview_parse_zip, fs.readFileSync(zipPath));
+  if (zipInfo.error) { console.error('ZIP FAIL', zipInfo.error); process.exitCode = 1; }
+  else console.log('ZIP ok, entries:', zipInfo.entries.map(e => e.name).join(', '));
+} else {
+  console.log('ZIP test skipped (run node test/e2e/make-fixtures.mjs first)');
+}

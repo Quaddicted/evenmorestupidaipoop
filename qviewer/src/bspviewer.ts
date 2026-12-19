@@ -10,18 +10,18 @@ import {
 export class BspViewer {
   private stop?: () => void;
 
-  async render(container: HTMLElement, data: Uint8Array, name: string) {
+  async render(container: HTMLElement, data: Uint8Array, name: string, litData?: Uint8Array) {
     this.dispose();
     const pal = await loadPalette();
-    const { json, bin } = await parseBsp(data);
+    const { json, bin } = await parseBsp(data, litData);
     if (json.error) {
       container.innerHTML = `<div class="errbox">BSP error: ${json.error}</div>`;
       return;
     }
     container.innerHTML = `
       <div class="viewer-title">${name}</div>
-      <div class="viewer-sub">${json.format === 'bsp29' ? 'Quake BSP v29' : json.format === 'bsp2' ? 'BSP2 (RMQ 32-bit)' : '2PSB (big-endian BSP2)'} — ${json.numFaces} faces, ${json.numTextures} textures,
-        total surface area ${Math.round(json.totalArea).toLocaleString()} units²</div>
+      <div class="viewer-sub">${json.format === 'bsp29' ? 'Quake BSP v29' : json.format === 'bsp2' ? 'BSP2 (32-bit)' : 'BSP2-RMQ (2PSB magic)'} — ${json.numFaces} faces, ${json.numTextures} textures,
+        total surface area ${Math.round(json.totalArea).toLocaleString()} units²${json.geo.hasLit ? ' · colored lighting (.lit applied)' : ''}</div>
       <div class="glwrap"><canvas class="gl"></canvas><div class="glhud"></div></div>
       <div class="glopts">
         <label><input type="checkbox" id="bsp-wire" /> wireframe</label>
@@ -33,7 +33,7 @@ export class BspViewer {
             <option value="mipmap">nearest + mipmaps</option>
           </select>
         </label>
-        <span class="hint">drag = rotate · wheel = zoom · shift/right-drag = pan · click a texture row to highlight</span>
+        <span class="hint">drag = rotate · wheel = zoom · shift/right-drag = pan · WASD = fly (Q/E up/down, shift = boost) · click a texture row to highlight</span>
       </div>
       <div class="viewer-sub" style="margin-top:14px">Texture coverage — share of the map's total surface area each texture covers:</div>
       <table class="covtable"><thead>
@@ -52,24 +52,24 @@ export class BspViewer {
     const VS = `
       attribute vec3 aPos;
       attribute vec2 aUV;
-      attribute float aShade;
+      attribute vec3 aLight;
       uniform mat4 uMVP;
       varying vec2 vUV;
-      varying float vShade;
+      varying vec3 vLight;
       void main() {
         gl_Position = uMVP * vec4(aPos, 1.0);
         vUV = aUV;
-        vShade = aShade;
+        vLight = aLight;
       }`;
     const FS = `
       precision mediump float;
       varying vec2 vUV;
-      varying float vShade;
+      varying vec3 vLight;
       uniform sampler2D uTex;
       uniform float uDim;
       void main() {
         vec4 c = texture2D(uTex, vUV);
-        vec3 lit = c.rgb * vShade;
+        vec3 lit = c.rgb * vLight;
         lit = mix(vec3(dot(lit, vec3(0.33, 0.45, 0.22))), lit, uDim);
         gl_FragColor = vec4(mix(lit * 0.15, lit, uDim), 1.0);
       }`;
@@ -85,7 +85,7 @@ export class BspViewer {
     // buffers
     const pos = new Float32Array(bin.buffer, json.geo.posOffset, json.geo.posCount * 3);
     const uv = new Float32Array(bin.buffer, json.geo.uvOffset, json.geo.posCount * 2);
-    const shade = new Float32Array(bin.buffer, json.geo.shadeOffset, json.geo.posCount);
+    const light = new Float32Array(bin.buffer, json.geo.lightOffset, json.geo.posCount * 3);
     const idx = new Uint32Array(bin.buffer, json.geo.idxOffset, json.geo.idxCount);
     const oe = gl.getExtension('OES_element_index_uint');
 
@@ -97,7 +97,7 @@ export class BspViewer {
     };
     const posBuf = mkBuf(pos);
     const uvBuf = mkBuf(uv);
-    const shadeBuf = mkBuf(shade);
+    const lightBuf = mkBuf(light);
     const idxBuf = gl.createBuffer()!;
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
@@ -116,17 +116,17 @@ export class BspViewer {
 
     const aPos = gl.getAttribLocation(program, 'aPos');
     const aUV = gl.getAttribLocation(program, 'aUV');
-    const aShade = gl.getAttribLocation(program, 'aShade');
+    const aLight = gl.getAttribLocation(program, 'aLight');
     const bindAttribs = () => {
       gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
       gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
       gl.vertexAttribPointer(aUV, 2, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, shadeBuf);
-      gl.vertexAttribPointer(aShade, 1, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lightBuf);
+      gl.vertexAttribPointer(aLight, 3, gl.FLOAT, false, 0, 0);
       gl.enableVertexAttribArray(aPos);
       gl.enableVertexAttribArray(aUV);
-      gl.enableVertexAttribArray(aShade);
+      gl.enableVertexAttribArray(aLight);
     };
 
     // textures
@@ -206,7 +206,8 @@ export class BspViewer {
     }
 
     const drawTextures = textures.filter(t => t.indexCount > 0).map(t => ({ t, ti: json.textures.indexOf(t) }));
-    const draw = () => {
+    const draw = (time: number) => {
+      cam.applyWasd(time);
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clearColor(0.02, 0.03, 0.05, 1);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
