@@ -1,0 +1,9 @@
+node_modules/
+wasm/target/
+*.local
+# local test data (id shareware pak, AD bsp2 map, test wav) — see README
+testdata/
+# generated fixtures and screenshots
+dist/fixture.zip
+test/e2e/mymap.bsp
+test/e2e/*.png
