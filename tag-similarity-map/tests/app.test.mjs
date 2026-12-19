@@ -13,6 +13,14 @@ const assert = (cond, msg) => {
   else { console.error("FAIL:", msg); failures++; }
 };
 
+{
+  const html = readFileSync(join(root, "index.html"), "utf8");
+  const ids = [...html.matchAll(/id="([^"]+)"/g)].map((m) => m[1]);
+  const dupes = ids.filter((id, i) => ids.indexOf(id) !== i);
+  assert(dupes.length === 0, `no duplicate ids in index.html (${ids.length} ids)`);
+  assert(!ids.includes(""), "no empty ids");
+}
+
 const listeners = {};
 const makeEl = (value = "") => ({
   addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },

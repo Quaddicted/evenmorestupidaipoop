@@ -20,7 +20,7 @@ html, body {
   font-size: 14px;
 }
 
-#layout {
+#app-layout {
   display: grid;
   grid-template-columns: 300px 1fr;
   height: 100vh;
@@ -141,7 +141,7 @@ button:hover { background: var(--accent); }
 #info .qlink { margin-top: 12px; display: inline-block; font-size: 12px; }
 
 @media (max-width: 720px) {
-  #layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  #app-layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   #sidebar { max-height: 45vh; border-right: none; border-bottom: 1px solid var(--border); }
   #info { top: auto; height: 45vh; }
 }

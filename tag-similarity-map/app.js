@@ -126,7 +126,7 @@
   function edgeWeight(e) { return e.data("weight"); }
 
   function runLayout(animate = true) {
-    const name = els.layout.value;
+    const name = els.layout.value || "cose";
     cy.elements().layout({ name, animate, animationDuration: 600, padding: 30, nodeRepulsion: 8000 }).run();
   }
 
