@@ -2,11 +2,15 @@
 
 import { unzipSync, inflateSync } from 'fflate';
 import {
-  wasmModule, parsePak, parseZip, parseWad,
+  wasmModule, parsePak, parseZip, parseWad, parseDem,
   PakEntry, ZipEntry, WadEntry,
 } from './wasm';
 import { loadPalette, drawPalImage, PALETTE, formatBytes } from './palette';
 import { BspViewer } from './bspviewer';
+import { SprViewer } from './sprviewer';
+import { DemViewer } from './demviewer';
+import { ProgsViewer } from './progsviewer';
+import { decodeTga, drawTga } from './tga';
 import { MdlViewer } from './mdlviewer';
 
 export interface FileEntry {
@@ -29,6 +33,9 @@ const crumbEl = $('#crumbs');
 const statusEl = $('#statusline');
 const bspViewer = new BspViewer();
 const mdlViewer = new MdlViewer();
+const sprViewer = new SprViewer();
+const demViewer = new DemViewer();
+const progsViewer = new ProgsViewer();
 
 function setStatus(msg: string, err = false) {
   statusEl.textContent = msg;
@@ -48,6 +55,10 @@ const iconOf = (n: string) => {
     case 'mdl': case 'spr': return 'mdl';
     case 'lmp': case 'pcx': case 'png': case 'jpg': return 'img';
     case 'wav': case 'ogg': case 'oga': case 'mp3': case 'opus': case 'flac': return 'snd';
+    case 'tga': return 'img';
+    case 'spr': return 'mdl';
+    case 'dem': return 'bsp';
+    case 'dat': return 'qc';
     case 'txt': case 'qc': case 'ent': case 'dat': case 'cfg': return 'txt';
     default: return 'bin';
   }
@@ -169,7 +180,7 @@ function renderList() {
     for (const e of entries) {
       const row = document.createElement('div');
       row.className = 'fentry' + (e.name === activeEntry ? ' active' : '');
-      const base = e.name.includes('/') ? e.name.slice(e.name.lastIndexOf('/') + 1) : e.name;
+      let base = e.name.includes('/') ? e.name.slice(e.name.lastIndexOf('/') + 1) : e.name;
       row.innerHTML = `<span class="icon ${iconOf(e.name)}">●</span><span class="name">${base}</span><span class="size">${formatBytes(e.size)}</span>`;
       row.title = e.name;
       row.addEventListener('click', () => openEntry(e, row));
@@ -201,9 +212,22 @@ async function pushArchive(data: Uint8Array, name: string) {
   }
 }
 
+/** find a sibling entry in the same archive by full or matching-relative path */
+function findSibling(parent: Archive, e: FileEntry, siblingName: string): FileEntry | null {
+  const dir = e.name.includes('/') ? e.name.slice(0, e.name.lastIndexOf('/') + 1) : '';
+  const candidates = [dir + siblingName, siblingName];
+  for (const c of candidates) {
+    const found = parent.entries.find(x => x.name === c || x.name.endsWith('/' + siblingName));
+    if (found) return found;
+  }
+  return null;
+}
+
 async function dispatch(e: FileEntry, parent: Archive) {
   bspViewer.dispose();
   mdlViewer.dispose();
+  sprViewer.dispose();
+  demViewer.dispose();
   stopAudio();
   viewerEl.innerHTML = '<div class="hint">loading…</div>';
   setStatus(`Opening ${e.name} (${formatBytes(e.size)})…`);
@@ -216,16 +240,66 @@ async function dispatch(e: FileEntry, parent: Archive) {
     return;
   }
   const ext = extOf(e.name);
-  const base = e.name.includes('/') ? e.name.slice(e.name.lastIndexOf('/') + 1) : e.name;
+  let base = e.name.includes('/') ? e.name.slice(e.name.lastIndexOf('/') + 1) : e.name;
 
   if (ext === 'pak' || ext === 'zip' || ext === 'wad') {
     if (await pushArchive(data, base)) setStatus(`Opened ${base}: ${stack[stack.length - 1].entries.length} entries`);
     return;
   }
   if (ext === 'bsp') {
-    await bspViewer.render(viewerEl, data, base);
-    setStatus(`Viewing ${base} as Quake BSP`);
+    // sibling .lit colored lighting, if present in the same archive
+    let litData: Uint8Array | undefined;
+    const litEntry = findSibling(parent, e, base.replace(/\.bsp$/i, '.lit'));
+    if (litEntry) {
+      try {
+        litData = await litEntry.getData();
+        base += ' + .lit';
+      } catch { /* ignore */ }
+    }
+    await bspViewer.render(viewerEl, data, base, litData);
+    setStatus(`Viewing ${base} as Quake BSP${litData ? ' (colored lighting)' : ''}`);
     return;
+  }
+  if (ext === 'spr') {
+    await sprViewer.render(viewerEl, data, base);
+    setStatus(`Viewing ${base} as Quake sprite`);
+    return;
+  }
+  if (ext === 'dem') {
+    // try to find the demo's own map in the same archive
+    let mapData: Uint8Array | null = null;
+    let mapName = '';
+    try {
+      const { json: dj } = await parseDem(data);
+      if (!dj.error && dj.mapPath) {
+        const mapEntry = findSibling(parent, e, dj.mapPath.split('/').pop() || '');
+        if (mapEntry) {
+          mapData = await mapEntry.getData();
+          mapName = mapEntry.name;
+        }
+      }
+    } catch { /* ignore */ }
+    await demViewer.render(viewerEl, data, base, mapData);
+    setStatus(`Viewing ${base} as Quake demo${mapData ? ` on ${mapName}` : ' (path only)'}`);
+    return;
+  }
+  if (ext === 'dat') {
+    await progsViewer.render(viewerEl, data, base);
+    setStatus(`Viewing ${base} as QuakeC bytecode`);
+    return;
+  }
+  if (ext === 'tga') {
+    const img = decodeTga(data);
+    if (!img.error) {
+      viewerEl.innerHTML = `
+        <div class="viewer-title">${base}</div>
+        <div class="viewer-sub">TGA image — ${img.width}×${img.height}, ${formatBytes(data.length)}</div>
+        <canvas class="imgview"></canvas>`;
+      drawTga(viewerEl.querySelector('canvas') as HTMLCanvasElement, img, 512);
+      setStatus(`Viewing ${base} as TGA image`);
+      return;
+    }
+    // fall through to hex on decode errors
   }
   if (ext === 'mdl') {
     await mdlViewer.render(viewerEl, data, base);

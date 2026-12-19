@@ -70,8 +70,11 @@ export class OrbitCamera {
   el = 0.45;
   dist = 400;
   target: [number, number, number] = [0, 0, 0];
+  private keys = new Set<string>();
+  private lastMoveTs = 0;
   constructor(public canvas: HTMLCanvasElement, bounds?: Bounds) {
     if (bounds) this.fit(bounds);
+    this.wasdInit();
     let mode = 0;
     let lx = 0, ly = 0;
     canvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -125,6 +128,45 @@ export class OrbitCamera {
     );
     this.dist = d * 1.6;
   }
+  // WASD fly navigation: W/S forward/back, A/D strafe, R/F or Q/E up/down,
+  // Shift boosts. Applied from the render loop via applyWasd(timeMs).
+  private wasdInit() {
+    window.addEventListener('keydown', e => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return;
+      this.keys.add(e.key.toLowerCase());
+    });
+    window.addEventListener('keyup', e => this.keys.delete(e.key.toLowerCase()));
+    window.addEventListener('blur', () => this.keys.clear());
+  }
+  wasdActive(): boolean {
+    return ['w', 'a', 's', 'd', 'r', 'f', 'q', 'e'].some(k => this.keys.has(k));
+  }
+  applyWasd(timeMs: number) {
+    if (this.lastMoveTs === 0) this.lastMoveTs = timeMs;
+    const dt = Math.min(0.1, (timeMs - this.lastMoveTs) / 1000);
+    this.lastMoveTs = timeMs;
+    if (!this.wasdActive()) return;
+    const ce = Math.cos(this.el), se = Math.sin(this.el);
+    const ca = Math.cos(this.az), sa = Math.sin(this.az);
+    // camera basis: forward (from eye toward target), right, up(z)
+    const fwd: [number, number, number] = [-ce * ca, -ce * sa, -se];
+    let rx = fwd[1], ry = -fwd[0];
+    const rl = Math.hypot(rx, ry) || 1;
+    rx /= rl; ry /= rl;
+    const ux = ry * fwd[2], uy = -rx * fwd[2], uz = rx * fwd[1] - ry * fwd[0];
+    const speed = (this.keys.has('shift') ? 4 : 1) * Math.max(this.dist * 0.6, 20) * dt;
+    const move = (v: [number, number, number], k: number) => {
+      this.target[0] += v[0] * k;
+      this.target[1] += v[1] * k;
+      this.target[2] += v[2] * k;
+    };
+    if (this.keys.has('w')) move(fwd, speed);
+    if (this.keys.has('s')) move(fwd, -speed);
+    if (this.keys.has('d')) move([rx, ry, 0], speed);
+    if (this.keys.has('a')) move([rx, ry, 0], -speed);
+    if (this.keys.has('e') || this.keys.has('r')) move([ux, uy, uz], speed);
+    if (this.keys.has('q') || this.keys.has('f')) move([ux, uy, uz], -speed);
+  }
   viewMatrix(): Mat4 {
     const ce = Math.cos(this.el), se = Math.sin(this.el);
     const ca = Math.cos(this.az), sa = Math.sin(this.az);
@@ -139,7 +181,7 @@ export interface GlScene {
   gl: WebGLRenderingContext;
   canvas: HTMLCanvasElement;
   program: WebGLProgram;
-  drawFrame(): void;
+  drawFrame(ts: number): void;
   dispose(): void;
 }
 
@@ -181,7 +223,7 @@ export function makeTextureFromRgba(gl: WebGLRenderingContext, rgba: Uint8Array,
 /** Wire render loop with resize handling; returns a stop() function. */
 export function runScene(scene: GlScene): () => void {
   const { canvas } = scene;
-  const loop = () => {
+  const loop = (ts: number) => {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const pw = Math.max(1, Math.floor(w * dpr)), ph = Math.max(1, Math.floor(h * dpr));
@@ -189,7 +231,7 @@ export function runScene(scene: GlScene): () => void {
       canvas.width = pw;
       canvas.height = ph;
     }
-    scene.drawFrame();
+    scene.drawFrame(ts);
     raf = requestAnimationFrame(loop);
   };
   let raf = requestAnimationFrame(loop);

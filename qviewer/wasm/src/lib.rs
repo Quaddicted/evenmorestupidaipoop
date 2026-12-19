@@ -209,7 +209,26 @@ fn parse_zip(d: &[u8]) -> Result<String, String> {
 #[no_mangle]
 pub extern "C" fn qview_parse_bsp(data: *const u8, len: usize) -> *const u8 {
     let d = unsafe { std::slice::from_raw_parts(data, len) };
-    let res = parse_bsp(d);
+    let res = parse_bsp(d, None);
+    let json = match res {
+        Ok((j, bin)) => {
+            store_bin(bin);
+            j
+        }
+        Err(e) => format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    store_json(json)
+}
+
+#[no_mangle]
+pub extern "C" fn qview_parse_bsp_lit(data: *const u8, len: usize, lit_data: *const u8, lit_len: usize) -> *const u8 {
+    let d = unsafe { std::slice::from_raw_parts(data, len) };
+    let lit = if lit_len > 0 {
+        Some(unsafe { std::slice::from_raw_parts(lit_data, lit_len) })
+    } else {
+        None
+    };
+    let res = parse_bsp(d, lit);
     let json = match res {
         Ok((j, bin)) => {
             store_bin(bin);
@@ -248,6 +267,7 @@ struct FaceLayout {
     numedges: usize,
     texinfo: usize,
     lightofs: usize,
+    styles: usize,      // offset of the 4 style bytes
     wide: bool,         // planenum/side/firstedge/numedges/texinfo are i32 instead of i16/i32 mix
 }
 
@@ -255,26 +275,28 @@ fn bsp29_face_layouts() -> Vec<FaceLayout> {
     vec![
         // Quake v29 dface_t (20 bytes): i16 planenum, i16 side, i32 firstedge,
         // i16 numedges, i16 texinfo, byte styles[4], i32 lightofs
-        FaceLayout { size: 20, planenum: 0, side: 2, firstedge: 4, numedges: 8, texinfo: 10, lightofs: 16, wide: false },
+        FaceLayout { size: 20, planenum: 0, side: 2, firstedge: 4, numedges: 8, texinfo: 10, lightofs: 16, styles: 12, wide: false },
     ]
 }
 
 fn bsp2_face_layout() -> FaceLayout {
     // bsp2_dface_t (28 bytes): i32 planenum, i32 side, i32 firstedge,
     // i32 numedges, i32 texinfo, byte styles[4], i32 lightofs
-    FaceLayout { size: 28, planenum: 0, side: 4, firstedge: 8, numedges: 12, texinfo: 16, lightofs: 24, wide: true }
+    FaceLayout { size: 28, planenum: 0, side: 4, firstedge: 8, numedges: 12, texinfo: 16, lightofs: 24, styles: 20, wide: true }
 }
 
-fn parse_bsp(d: &[u8]) -> Result<(String, Vec<u8>), String> {
+fn parse_bsp(d: &[u8], lit: Option<&[u8]>) -> Result<(String, Vec<u8>), String> {
     if d.len() < 124 {
         return Err("file too small for BSP header".into());
     }
-    // Format detection: v29 (int version 29), BSP2 ("BSP2" bytes, LE data),
-    // 2PSB ("2PSB" bytes = big-endian BSP2)
+    // Format detection: v29 (int version 29), BSP2 ("BSP2" magic) and
+    // BSP2-RMQ ("2PSB" magic) — both BSP2 variants are LITTLE-endian and share
+    // the same face/edge structure (they only differ in nodes/leafs, which we
+    // don't parse).
     let (format, be, face_cands): (&str, bool, Vec<FaceLayout>) = if &d[0..4] == b"BSP2" {
         ("bsp2", false, vec![bsp2_face_layout()])
     } else if &d[0..4] == b"2PSB" {
-        ("2psb", true, vec![bsp2_face_layout()])
+        ("bsp2rmq", false, vec![bsp2_face_layout()])
     } else {
         let version = rd_i32(d, 0, false);
         if version == 29 {
@@ -453,7 +475,8 @@ fn parse_bsp(d: &[u8]) -> Result<(String, Vec<u8>), String> {
         pos: Vec<f32>,
         uv: Vec<f32>,
         shade: Vec<f32>,
-        idx: Vec<u32>,
+        light: Vec<f32>, // 3 floats per vertex (rgb)
+        idx: Vec<Vec<u32>>, // per-texture triangle indices
         first: Vec<usize>,
         count: Vec<usize>,
     }
@@ -461,10 +484,19 @@ fn parse_bsp(d: &[u8]) -> Result<(String, Vec<u8>), String> {
         pos: Vec::new(),
         uv: Vec::new(),
         shade: Vec::new(),
-        idx: Vec::new(),
+        light: Vec::new(),
+        idx: mips.iter().map(|_| Vec::<u32>::new()).collect(),
         first: mips.iter().map(|_| 0usize).collect(),
         count: mips.iter().map(|_| 0usize).collect(),
     };
+    // QLIT v1 files carry an 8-byte header ("QLIT" + version int); raw .lit
+    // files are just 3 bytes per lightmap byte.
+    let lit_data: Option<&[u8]> = match lit {
+        Some(l) if l.len() >= 8 && &l[0..4] == b"QLIT" => Some(&l[8..]),
+        Some(l) => Some(l),
+        None => None,
+    };
+    let has_lit = lit_data.is_some();
 
     let vertex = |vi: usize| -> [f32; 3] {
         [
@@ -557,6 +589,36 @@ fn parse_bsp(d: &[u8]) -> Result<(String, Vec<u8>), String> {
             let dot = shn[0] * 0.4 + shn[1] * 0.7 + shn[2] * -0.6;
             (l * 0.5 + (dot.max(0.0) * 0.9)).clamp(0.25, 1.4)
         };
+        // face lightmap extents (16-unit grid) for corner light sampling
+        let mut lm_mins = [0f32; 2];
+        let mut lm_size = [1usize; 2];
+        {
+            let mut first = true;
+            let mut mins = [0f32; 2];
+            let mut maxs = [0f32; 2];
+            for v in vs.iter() {
+                let su = v[0] * ti.vecs[0][0] + v[1] * ti.vecs[0][1] + v[2] * ti.vecs[0][2] + ti.vecs[0][3];
+                let sv = v[0] * ti.vecs[1][0] + v[1] * ti.vecs[1][1] + v[2] * ti.vecs[1][2] + ti.vecs[1][3];
+                if first {
+                    mins = [su, sv];
+                    maxs = [su, sv];
+                    first = false;
+                } else {
+                    mins[0] = mins[0].min(su);
+                    mins[1] = mins[1].min(sv);
+                    maxs[0] = maxs[0].max(su);
+                    maxs[1] = maxs[1].max(sv);
+                }
+            }
+            for a in 0..2 {
+                lm_mins[a] = (mins[a] / 16.0).floor() * 16.0;
+                lm_size[a] = (((maxs[a] - lm_mins[a]) / 16.0).ceil() as usize).max(1) + 1;
+            }
+        }
+        let styles = &d[faces_ofs + fi * fl.size + fl.styles..faces_ofs + fi * fl.size + fl.styles + 4];
+        let nstyles = styles.iter().filter(|&&x| x != 255).count().min(4);
+        let lightofs = read_face(f, &fl).4;
+
         let mti = mt as usize;
         acc[mti].area += area;
         acc[mti].faces += 1;
@@ -573,24 +635,55 @@ fn parse_bsp(d: &[u8]) -> Result<(String, Vec<u8>), String> {
                     maxb[c] = v[c];
                 }
             }
-            let u = v[0] * ti.vecs[0][0] + v[1] * ti.vecs[0][1] + v[2] * ti.vecs[0][2] + ti.vecs[0][3];
-            let v2 = v[0] * ti.vecs[1][0] + v[1] * ti.vecs[1][1] + v[2] * ti.vecs[1][2] + ti.vecs[1][3];
-            b.uv.push(u / (m.w as f32).max(1.0));
-            b.uv.push(v2 / (m.h as f32).max(1.0));
+            let su = v[0] * ti.vecs[0][0] + v[1] * ti.vecs[0][1] + v[2] * ti.vecs[0][2] + ti.vecs[0][3];
+            let sv = v[0] * ti.vecs[1][0] + v[1] * ti.vecs[1][1] + v[2] * ti.vecs[1][2] + ti.vecs[1][3];
+            b.uv.push(su / (m.w as f32).max(1.0));
+            b.uv.push(sv / (m.h as f32).max(1.0));
             b.shade.push(shade as f32);
+            // per-vertex light color, sampled from the face lightmap (lit RGB if available)
+            let mut lc = [shade as f32, shade as f32, shade as f32];
+            if lightofs >= 0 && nstyles > 0 && light_len > 0 {
+                let lu = (((su - lm_mins[0]) / 16.0).floor() as isize).clamp(0, lm_size[0] as isize - 1) as usize;
+                let lv = (((sv - lm_mins[1]) / 16.0).floor() as isize).clamp(0, lm_size[1] as isize - 1) as usize;
+                let lidx = lightofs as usize + lv * lm_size[0] + lu;
+                if lidx < light_len {
+                    if let Some(litb) = lit_data {
+                        let l3 = lidx * 3;
+                        if l3 + 3 <= litb.len() {
+                            lc = [
+                                (litb[l3] as f32 / 160.0).max(0.06),
+                                (litb[l3 + 1] as f32 / 160.0).max(0.06),
+                                (litb[l3 + 2] as f32 / 160.0).max(0.06),
+                            ];
+                        }
+                    } else {
+                        let l = d[light_ofs + lidx] as f32 / 160.0;
+                        lc = [l.max(0.06), l.max(0.06), l.max(0.06)];
+                    }
+                    let g = 0.55 + 0.45 * shade as f32;
+                    lc[0] *= g;
+                    lc[1] *= g;
+                    lc[2] *= g;
+                }
+            }
+            b.light.extend_from_slice(&lc);
         }
+        let dst = &mut b.idx[mti];
         for t in 0..vs.len() - 2 {
-            b.idx.push(base);
-            b.idx.push(base + t as u32 + 1);
-            b.idx.push(base + t as u32 + 2);
+            dst.push(base);
+            dst.push(base + t as u32 + 1);
+            dst.push(base + t as u32 + 2);
         }
-        b.count[mti] = b.idx.len();
     }
-    // compute first ranges
+    // concatenate per-texture index lists into one buffer,
+    // recording each texture's contiguous range
+    let mut idx_all: Vec<u32> = Vec::new();
     let mut run = 0usize;
-    for i in 0..b.count.len() {
+    for i in 0..b.idx.len() {
         b.first[i] = run;
+        b.count[i] = b.idx[i].len();
         run += b.count[i];
+        idx_all.append(&mut b.idx[i]);
     }
 
     // ---- binary blob: [pixels][pos][uv][shade][idx] ----
@@ -615,8 +708,12 @@ fn parse_bsp(d: &[u8]) -> Result<(String, Vec<u8>), String> {
     for v in &b.shade {
         bin.extend_from_slice(&v.to_le_bytes());
     }
+    let light_off = bin.len();
+    for v in &b.light {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
     let idx_off = bin.len();
-    for v in &b.idx {
+    for v in &idx_all {
         bin.extend_from_slice(&v.to_le_bytes());
     }
 
@@ -632,13 +729,15 @@ fn parse_bsp(d: &[u8]) -> Result<(String, Vec<u8>), String> {
     );
     let _ = write!(
         j,
-        "\"geo\":{{\"posOffset\":{},\"posCount\":{},\"uvOffset\":{},\"shadeOffset\":{},\"idxOffset\":{},\"idxCount\":{}}},",
+        "\"geo\":{{\"posOffset\":{},\"posCount\":{},\"uvOffset\":{},\"shadeOffset\":{},\"lightOffset\":{},\"hasLit\":{},\"idxOffset\":{},\"idxCount\":{}}},",
         pos_off,
         b.pos.len() / 3,
         uv_off,
         shade_off,
+        light_off,
+        has_lit,
         idx_off,
-        b.idx.len()
+        idx_all.len()
     );
     j.push_str("\"textures\":[");
     for (i, m) in mips.iter().enumerate() {
@@ -674,7 +773,7 @@ fn version_field(format: &str) -> u32 {
     match format {
         "bsp29" => 29,
         "bsp2" => 2,
-        _ => 3, // 2PSB: report as 3 to distinguish in UI
+        _ => 3, // BSP2-RMQ: report as 3 to distinguish in UI
     }
 }
 
@@ -692,6 +791,7 @@ impl FaceLayout {
             numedges: self.numedges,
             texinfo: self.texinfo,
             lightofs: self.lightofs,
+            styles: self.styles,
             wide: self.wide,
         }
     }
@@ -979,4 +1079,597 @@ fn parse_wad(d: &[u8]) -> Result<String, String> {
     }
     out.push_str("]}");
     Ok(out)
+}
+
+// ---------- SPR (Quake sprite, version 1) ----------
+#[no_mangle]
+pub extern "C" fn qview_parse_spr(data: *const u8, len: usize) -> *const u8 {
+    let d = unsafe { std::slice::from_raw_parts(data, len) };
+    let res = parse_spr(d);
+    let json = match res {
+        Ok((j, bin)) => {
+            store_bin(bin);
+            j
+        }
+        Err(e) => format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    store_json(json)
+}
+
+fn parse_spr(d: &[u8]) -> Result<(String, Vec<u8>), String> {
+    if d.len() < 36 {
+        return Err("file too small for SPR header".into());
+    }
+    if &d[0..4] != b"IDSP" {
+        return Err("not a Quake SPR file".into());
+    }
+    let version = i32_at(d, 4);
+    if version != 1 {
+        return Err(format!("unsupported SPR version {} (expected 1)", version));
+    }
+    let spr_type = i32_at(d, 8);
+    let radius = f32_at(d, 12);
+    let width = i32_at(d, 16);
+    let height = i32_at(d, 20);
+    let numframes = i32_at(d, 24) as usize;
+    let beamlength = f32_at(d, 28);
+    let synctype = i32_at(d, 32);
+    if numframes == 0 || numframes > 4096 {
+        return Err("implausible SPR frame count".into());
+    }
+    let mut bin: Vec<u8> = Vec::new();
+    let mut frames: Vec<(usize, usize, [i32; 2], usize, usize, f32)> = Vec::new(); // (w,h,origin,pixelOffset,group,interval)
+    let mut p = 36usize;
+    let mut i = 0usize;
+    while i < numframes {
+        if p + 4 > d.len() {
+            return Err("truncated SPR frames".into());
+        }
+        let ftype = i32_at(d, p);
+        p += 4;
+        let mut add_frame = |p: &mut usize, group: usize, interval: f32| -> Result<(), String> {
+            if *p + 20 > d.len() {
+                return Err("truncated SPR frame".into());
+            }
+            let origin = [i32_at(d, *p), i32_at(d, *p + 4)];
+            let w = i32_at(d, *p + 8);
+            let h = i32_at(d, *p + 12);
+            *p += 16;
+            if w <= 0 || h <= 0 || w > 4096 || h > 4096 {
+                return Err("implausible SPR frame size".into());
+            }
+            let n = w as usize * h as usize;
+            if *p + n > d.len() {
+                return Err("truncated SPR pixels".into());
+            }
+            frames.push((w as usize, h as usize, origin, bin.len(), group, interval));
+            bin.extend_from_slice(&d[*p..*p + n]);
+            *p += n;
+            let _ = 0;
+            Ok(())
+        };
+        if ftype == 0 {
+            add_frame(&mut p, 1, 0.0)?;
+        } else if ftype == 1 {
+            if p + 4 > d.len() {
+                return Err("truncated SPR group".into());
+            }
+            let nb = i32_at(d, p) as usize;
+            p += 4;
+            if nb == 0 || nb > 4096 {
+                return Err("bad SPR group".into());
+            }
+            if p + nb * 4 > d.len() {
+                return Err("truncated SPR intervals".into());
+            }
+            let times: Vec<f32> = (0..nb).map(|k| f32_at(d, p + k * 4)).collect();
+            p += nb * 4;
+            for k in 0..nb {
+                add_frame(&mut p, nb, times[k])?;
+            }
+        } else {
+            return Err(format!("bad SPR frame type {}", ftype));
+        }
+        i += 1;
+    }
+    let mut j = String::from("{\"type\":\"spr\",\"version\":1,");
+    let _ = write!(
+        j,
+        "\"sprType\":{},\"radius\":{:.2},\"width\":{},\"height\":{},\"numframes\":{},\"beamlength\":{:.2},\"synctype\":{},",
+        spr_type, radius, width, height, numframes, beamlength, synctype
+    );
+    j.push_str("\"frames\":[");
+    for (k, (w, h, origin, pxo, group, interval)) in frames.iter().enumerate() {
+        if k > 0 {
+            j.push(',');
+        }
+        let _ = write!(
+            j,
+            "{{\"width\":{},\"height\":{},\"origin\":[{},{}],\"pixelOffset\":{},\"group\":{},\"interval\":{}}}",
+            w, h, origin[0], origin[1], pxo, group, interval
+        );
+    }
+    j.push_str("]}");
+    Ok((j, bin))
+}
+
+// ---------- DEM (NQ client demo) ----------
+#[no_mangle]
+pub extern "C" fn qview_parse_dem(data: *const u8, len: usize) -> *const u8 {
+    let d = unsafe { std::slice::from_raw_parts(data, len) };
+    let res = parse_dem(d);
+    let json = match res {
+        Ok((j, bin)) => {
+            store_bin(bin);
+            j
+        }
+        Err(e) => format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    store_json(json)
+}
+
+struct DemReader<'a> {
+    d: &'a [u8],
+    p: usize,
+    end: usize,
+}
+impl<'a> DemReader<'a> {
+    fn u8(&mut self) -> Result<u8, ()> {
+        if self.p >= self.end {
+            return Err(());
+        }
+        let v = self.d[self.p];
+        self.p += 1;
+        Ok(v)
+    }
+    fn i8(&mut self) -> Result<i8, ()> {
+        Ok(self.u8()? as i8)
+    }
+    fn u16(&mut self) -> Result<u16, ()> {
+        if self.p + 2 > self.end {
+            return Err(());
+        }
+        let v = u16_at(self.d, self.p) as u16;
+        self.p += 2;
+        Ok(v)
+    }
+    fn i16(&mut self) -> Result<i16, ()> {
+        Ok(self.u16()? as i16)
+    }
+    fn i32(&mut self) -> Result<i32, ()> {
+        if self.p + 4 > self.end {
+            return Err(());
+        }
+        let v = i32_at(self.d, self.p);
+        self.p += 4;
+        Ok(v)
+    }
+    fn f32(&mut self) -> Result<f32, ()> {
+        Ok(f32::from_bits(self.i32()? as u32))
+    }
+    fn coord(&mut self) -> Result<f32, ()> {
+        Ok(self.i16()? as f32 / 8.0)
+    }
+    fn angle(&mut self) -> Result<f32, ()> {
+        Ok(self.u8()? as f32 * 360.0 / 256.0)
+    }
+    fn string(&mut self) -> Result<String, ()> {
+        let start = self.p;
+        while self.p < self.end && self.d[self.p] != 0 {
+            self.p += 1;
+        }
+        if self.p >= self.end {
+            return Err(());
+        }
+        let s = String::from_utf8_lossy(&self.d[start..self.p]).into_owned();
+        self.p += 1;
+        Ok(s)
+    }
+}
+
+const U_MOREBITS: u32 = 1 << 0;
+const U_ORIGIN1: u32 = 1 << 1;
+const U_ORIGIN2: u32 = 1 << 2;
+const U_ORIGIN3: u32 = 1 << 3;
+const U_ANGLE2: u32 = 1 << 4;
+const U_FRAME: u32 = 1 << 6;
+const U_ANGLE1: u32 = 1 << 8;
+const U_ANGLE3: u32 = 1 << 9;
+const U_MODEL: u32 = 1 << 10;
+const U_COLORMAP: u32 = 1 << 11;
+const U_SKIN: u32 = 1 << 12;
+const U_EFFECTS: u32 = 1 << 13;
+const U_LONGENTITY: u32 = 1 << 14;
+
+const SU_VIEWHEIGHT: u32 = 1 << 0;
+const SU_IDEALPITCH: u32 = 1 << 1;
+const SU_PUNCH1: u32 = 1 << 2;
+const SU_VELOCITY1: u32 = 1 << 5;
+const SU_ITEMS: u32 = 1 << 9;
+const SU_WEAPONFRAME: u32 = 1 << 12;
+const SU_ARMOR: u32 = 1 << 13;
+const SU_WEAPON: u32 = 1 << 14;
+
+const MAX_ENTS: usize = 2048;
+
+struct EntState {
+    origin: [f32; 3],
+    angles: [f32; 3],
+    valid: bool,
+}
+
+fn parse_dem(d: &[u8]) -> Result<(String, Vec<u8>), String> {
+    // header: "<track>\n" then binary blocks { int len; float angles[3]; u8 data[len] }
+    let mut p = 0usize;
+    while p < d.len() && d[p] != b'\n' {
+        p += 1;
+    }
+    if p >= d.len() {
+        return Err("not a Quake demo file (no header line)".into());
+    }
+    let track: i32 = String::from_utf8_lossy(&d[..p]).trim().parse().unwrap_or(0);
+    p += 1;
+
+    let mut ents: Vec<EntState> = (0..MAX_ENTS)
+        .map(|_| EntState { origin: [0.0; 3], angles: [0.0; 3], valid: false })
+        .collect();
+    let mut viewentity: usize = 1;
+    let mut viewheight: f32 = 22.0;
+    let mut map_path = String::new();
+    let mut levelname = String::new();
+    let mut serverinfo_seen = false;
+
+    // samples: time, origin[3], angles[3] (7 f32 each)
+    let mut samples: Vec<f32> = Vec::new();
+    let mut cur_time = 0f32;
+    let mut num_blocks = 0usize;
+
+    while p + 16 <= d.len() {
+        let len = i32_at(d, p) as usize;
+        if len == 0 || len > 1_048_576 || p + 4 + 12 + len > d.len() {
+            break; // trailing garbage / end
+        }
+        let mut angles = [
+            f32_at(d, p + 4),
+            f32_at(d, p + 8),
+            f32_at(d, p + 12),
+        ];
+        let data = &d[p + 16..p + 16 + len];
+        p += 16 + len;
+        num_blocks += 1;
+
+        let mut r = DemReader { d: data, p: 0, end: len };
+        let mut saw_update = false;
+        let mut block_time = None;
+        let mut set_angle = None;
+        loop {
+            let cmd = match r.u8() {
+                Ok(c) => c,
+                Err(_) => break,
+            };
+            if cmd & 128 != 0 {
+                // entity fast update
+                let mut bits = (cmd & 127) as u32;
+                if bits & U_MOREBITS != 0 {
+                    match r.u8() {
+                        Ok(b) => bits |= (b as u32) << 8,
+                        Err(_) => break,
+                    }
+                }
+                let num = if bits & U_LONGENTITY != 0 {
+                    match r.u16() { Ok(v) => v as usize, Err(_) => break }
+                } else {
+                    match r.u8() { Ok(v) => v as usize, Err(_) => break }
+                };
+                if num == 0 || num >= MAX_ENTS {
+                    break;
+                }
+                let mut e = &mut ents[num];
+                if bits & U_MODEL != 0 && r.u8().is_err() { break; }
+                if bits & U_FRAME != 0 && r.u8().is_err() { break; }
+                if bits & U_COLORMAP != 0 && r.u8().is_err() { break; }
+                if bits & U_SKIN != 0 && r.u8().is_err() { break; }
+                if bits & U_EFFECTS != 0 && r.u8().is_err() { break; }
+                if bits & U_ORIGIN1 != 0 {
+                    match r.coord() { Ok(v) => e.origin[0] = v, Err(_) => break }
+                }
+                if bits & U_ANGLE1 != 0 {
+                    match r.angle() { Ok(v) => e.angles[0] = v, Err(_) => break }
+                }
+                if bits & U_ORIGIN2 != 0 {
+                    match r.coord() { Ok(v) => e.origin[1] = v, Err(_) => break }
+                }
+                if bits & U_ANGLE2 != 0 {
+                    match r.angle() { Ok(v) => e.angles[1] = v, Err(_) => break }
+                }
+                if bits & U_ORIGIN3 != 0 {
+                    match r.coord() { Ok(v) => e.origin[2] = v, Err(_) => break }
+                }
+                if bits & U_ANGLE3 != 0 {
+                    match r.angle() { Ok(v) => e.angles[2] = v, Err(_) => break }
+                }
+                e.valid = true;
+                saw_update = true;
+                continue;
+            }
+            match cmd {
+                1 => {}                                     // nop
+                2 | 26 => { let _ = r.string(); }           // disconnect / centerprint
+                3 => { let _ = r.u8(); let _ = r.i32(); }   // updatestat
+                4 => { let _ = r.i32(); }                   // version
+                5 => {                                       // setview
+                    if let Ok(v) = r.u16() {
+                        viewentity = (v as usize).max(1);
+                    } else { break; }
+                }
+                6 => {                                       // sound
+                    let flags = match r.u8() { Ok(f) => f, Err(_) => break };
+                    if flags & 1 != 0 && r.u8().is_err() { break; }
+                    if flags & 2 != 0 && r.u8().is_err() { break; }
+                    if flags & 4 != 0 && r.i32().is_err() { break; }
+                    if r.u16().is_err() { break; }
+                    if r.u8().is_err() { break; }
+                    if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                }
+                7 => {                                       // time
+                    match r.f32() { Ok(t) => block_time = Some(t), Err(_) => break }
+                }
+                8 | 9 | 30 | 31 => {                          // print/stufftext/intermission/finale strings
+                    if r.string().is_err() { break; }
+                    if cmd == 31 && r.string().is_err() { break; }
+                }
+                10 => {                                       // setangle
+                    let mut a = [0f32; 3];
+                    let mut ok = true;
+                    for ax in 0..3 {
+                        match r.angle() { Ok(v) => a[ax] = v, Err(_) => { ok = false; break } }
+                    }
+                    if ok { set_angle = Some(a); } else { break; }
+                }
+                11 => {                                       // serverinfo
+                    if r.i32().is_err() { break; }            // protocol
+                    if r.u8().is_err() { break; }            // maxclients
+                    if r.u8().is_err() { break; }            // gametype
+                    if let Ok(s) = r.string() { levelname = s; } else { break; }
+                    let mut first_model = true;
+                    loop {
+                        let s = match r.string() { Ok(s) => s, Err(_) => { break; } };
+                        if s.is_empty() { break; }
+                        if first_model {
+                            map_path = s.clone();
+                            first_model = false;
+                        }
+                    }
+                    loop {
+                        if r.string().map(|s| s.is_empty()).unwrap_or(true) { break; }
+                    }
+                    serverinfo_seen = true;
+                }
+                12 => { if r.u8().is_err() { break; } if r.string().is_err() { break; } }  // lightstyle
+                13 => { if r.u8().is_err() { break; } if r.string().is_err() { break; } }  // updatename
+                14 => { if r.u8().is_err() { break; } if r.i16().is_err() { break; } }     // updatefrags
+                15 => {                                       // clientdata
+                    let bits = match r.u16() { Ok(v) => v as u32, Err(_) => break };
+                    if bits & SU_VIEWHEIGHT != 0 {
+                        match r.i8() { Ok(v) => viewheight = v as f32, Err(_) => break }
+                    }
+                    if bits & SU_IDEALPITCH != 0 && r.i8().is_err() { break; }
+                    for i in 0..3 {
+                        if bits & (SU_PUNCH1 << i) != 0 && r.i8().is_err() { break; }
+                    }
+                    for i in 0..3 {
+                        if bits & (SU_VELOCITY1 << i) != 0 && r.i8().is_err() { break; }
+                    }
+                    if bits & SU_ITEMS != 0 && r.i32().is_err() { break; }
+                    if bits & SU_WEAPONFRAME != 0 && r.u8().is_err() { break; }
+                    if bits & SU_ARMOR != 0 && r.u8().is_err() { break; }
+                    if bits & SU_WEAPON != 0 && r.u8().is_err() { break; }
+                    // fixed trailer (always sent): health short, ammo byte,
+                    // 4 ammo counts, active weapon byte
+                    if r.i16().is_err() { break; }
+                    if r.u8().is_err() { break; }
+                    for _ in 0..4 {
+                        if r.u8().is_err() { break; }
+                    }
+                    if r.u8().is_err() { break; }
+                    saw_update = true;
+                }
+                16 => { if r.i16().is_err() { break; } }     // stopsound
+                17 => { if r.u8().is_err() || r.u8().is_err() { break; } } // updatecolors
+                18 => {                                       // particle
+                    if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                    let count = match r.u8() { Ok(c) => c as usize, Err(_) => break };
+                    if count > 255 || r.p + count * 6 > r.end { break; }
+                    r.p += count * 6;
+                }
+                19 => {                                       // damage
+                    if r.u8().is_err() || r.u8().is_err() { break; }
+                    if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                }
+                20 => {                                       // spawnstatic
+                    if r.u8().is_err() || r.u8().is_err() || r.u8().is_err() || r.u8().is_err() { break; }
+                    if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                    if r.angle().is_err() || r.angle().is_err() || r.angle().is_err() { break; }
+                }
+                22 => {                                       // spawnbaseline
+                    let num = match r.u16() { Ok(v) => v as usize, Err(_) => break };
+                    if num >= MAX_ENTS { break; }
+                    if r.u8().is_err() || r.u8().is_err() || r.u8().is_err() || r.u8().is_err() { break; }
+                    let mut o = [0f32; 3];
+                    let mut a = [0f32; 3];
+                    let mut ok = true;
+                    for k in 0..3 { match r.coord() { Ok(v) => o[k] = v, Err(_) => { ok = false; break } } }
+                    for k in 0..3 { match r.angle() { Ok(v) => a[k] = v, Err(_) => { ok = false; break } } }
+                    if !ok { break; }
+                    let e = &mut ents[num];
+                    e.origin = o;
+                    e.angles = a;
+                    e.valid = true;
+                }
+                23 => {                                       // temp_entity
+                    let t = match r.u8() { Ok(t) => t, Err(_) => break };
+                    match t {
+                        0..=4 | 7 | 8 | 10 | 11 => {
+                            if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                        }
+                        5 | 6 | 9 | 13 => {
+                            if r.u16().is_err() { break; }
+                            if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                            if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                        }
+                        12 => {
+                            if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                            if r.u8().is_err() || r.u8().is_err() { break; }
+                        }
+                        _ => {}
+                    }
+                }
+                24 => { if r.u8().is_err() { break; } }      // setpause
+                25 => { if r.u8().is_err() { break; } }      // signonnum
+                27 | 28 => {}                                 // killed/found secret
+                29 => {                                       // spawnstaticsound
+                    if r.coord().is_err() || r.coord().is_err() || r.coord().is_err() { break; }
+                    if r.u8().is_err() || r.u8().is_err() || r.u8().is_err() { break; }
+                }
+                32 => { if r.u8().is_err() || r.u8().is_err() { break; } } // cdtrack
+                33 | 34 => {}                                  // sellscreen / cutscene
+                _ => { break; }                               // unknown: stop block
+            }
+        }
+        if let Some(t) = block_time {
+            cur_time = t;
+        }
+        if let Some(a) = set_angle {
+            angles = a;
+        }
+        if saw_update {
+            let e = &ents[viewentity.min(MAX_ENTS - 1)];
+            if e.valid {
+                samples.extend_from_slice(&[
+                    cur_time,
+                    e.origin[0], e.origin[1], e.origin[2] + viewheight,
+                    angles[0], angles[1], angles[2],
+                ]);
+            }
+        }
+    }
+
+    let n_samples = samples.len() / 7;
+    let duration = if n_samples > 0 { samples[(n_samples - 1) * 7] } else { 0.0 };
+    let mut j = String::from("{\"type\":\"dem\",\"track\":");
+    let _ = write!(j, "{},\"numBlocks\":{},\"numSamples\":{},\"duration\":{:.3},", track, num_blocks, n_samples, duration);
+    let _ = write!(j, "\"mapPath\":\"{}\",\"levelname\":\"{}\",\"serverinfo\":{},", json_escape(&map_path), json_escape(&levelname), serverinfo_seen);
+    j.push_str("\"sampleOffset\":0}");
+    let mut bin: Vec<u8> = Vec::with_capacity(samples.len() * 4);
+    for v in &samples {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    Ok((j, bin))
+}
+
+// ---------- PROGS.DAT (QuakeC bytecode) ----------
+#[no_mangle]
+pub extern "C" fn qview_parse_progs(data: *const u8, len: usize) -> *const u8 {
+    let d = unsafe { std::slice::from_raw_parts(data, len) };
+    let res = parse_progs(d);
+    let json = match res {
+        Ok((j, bin)) => {
+            store_bin(bin);
+            j
+        }
+        Err(e) => format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+    };
+    store_json(json)
+}
+
+fn parse_progs(d: &[u8]) -> Result<(String, Vec<u8>), String> {
+    if d.len() < 84 {
+        return Err("file too small for progs header".into());
+    }
+    let version = i32_at(d, 0);
+    if version != 6 {
+        return Err(format!("unsupported progs version {} (expected 6)", version));
+    }
+    let crc = i32_at(d, 4);
+    let ofs_statements = i32_at(d, 8) as usize;
+    let num_statements = i32_at(d, 12) as usize;
+    let ofs_globaldefs = i32_at(d, 16) as usize;
+    let num_globaldefs = i32_at(d, 20) as usize;
+    let ofs_fielddefs = i32_at(d, 24) as usize;
+    let num_fielddefs = i32_at(d, 28) as usize;
+    let ofs_functions = i32_at(d, 32) as usize;
+    let num_functions = i32_at(d, 36) as usize;
+    let ofs_strings = i32_at(d, 40) as usize;
+    let num_strings = i32_at(d, 44) as usize;
+    let ofs_globals = i32_at(d, 48) as usize;
+    let num_globals = i32_at(d, 52) as usize;
+    let entityfields = i32_at(d, 56);
+
+    let bounds_ok = ofs_statements + num_statements * 8 <= d.len()
+        && ofs_functions + num_functions * 36 <= d.len()
+        && ofs_strings + num_strings <= d.len()
+        && num_statements < 4_000_000
+        && num_functions < 300_000;
+    if !bounds_ok {
+        return Err("progs header out of bounds".into());
+    }
+    let getstr = |sofs: i32| -> String {
+        if sofs <= 0 || ofs_strings + sofs as usize >= d.len() {
+            return String::new();
+        }
+        let start = ofs_strings + sofs as usize;
+        let mut end = start;
+        while end < d.len() && d[end] != 0 && end - start < 256 {
+            end += 1;
+        }
+        String::from_utf8_lossy(&d[start..end]).into_owned()
+    };
+
+    let mut j = String::from("{\"type\":\"progs\",\"version\":6,");
+    let _ = write!(
+        j,
+        "\"crc\":{},\"numStatements\":{},\"numGlobalDefs\":{},\"numFieldDefs\":{},\"numFunctions\":{},\"numGlobals\":{},\"entityFields\":{},",
+        crc, num_statements, num_globaldefs, num_fielddefs, num_functions, num_globals, entityfields
+    );
+    let _ = write!(
+        j,
+        "\"statementsOffset\":{},\"stringsOffset\":{},\"ofsStrings\":{},",
+        ofs_statements, ofs_strings, ofs_strings
+    );
+    j.push_str("\"builtinFunctions\":[");
+    let mut first = true;
+    for i in 0..num_functions {
+        let f = ofs_functions + i * 36;
+        let first_statement = i32_at(d, f);
+        if first_statement < 0 {
+            if !first { j.push(','); }
+            first = false;
+            let name = getstr(i32_at(d, f + 16));
+            let _ = write!(j, "{{\"index\":{},\"name\":\"{}\",\"builtin\":{}}}", i, json_escape(&name), -first_statement);
+        }
+    }
+    j.push_str("],\"functions\":[");
+    for i in 0..num_functions {
+        let f = ofs_functions + i * 36;
+        let first_statement = i32_at(d, f);
+        let name = getstr(i32_at(d, f + 16));
+        let file = getstr(i32_at(d, f + 20));
+        if i > 0 { j.push(','); }
+        let _ = write!(
+            j,
+            "{{\"index\":{},\"name\":\"{}\",\"file\":\"{}\",\"firstStatement\":{},\"locals\":{},\"numparms\":{},\"parmStart\":{}}}",
+            i,
+            json_escape(&name),
+            json_escape(&file),
+            first_statement,
+            i32_at(d, f + 8),
+            d[f + 24] as usize,
+            i32_at(d, f + 4)
+        );
+    }
+    j.push_str("]}");
+
+    // binary: raw statements block (u16 op + 3 x i16 per statement)
+    let bin: Vec<u8> = d[ofs_statements..ofs_statements + num_statements * 8].to_vec();
+    Ok((j, bin))
 }

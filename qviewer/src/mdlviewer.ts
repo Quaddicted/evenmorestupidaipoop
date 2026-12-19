@@ -253,6 +253,7 @@ export class MdlViewer {
     const aShade = gl.getAttribLocation(program, 'aShade');
 
     const draw = (time: number) => {
+      cam.applyWasd(time);
       if (playing && json.frames.length > 1) {
         if (lastT === 0) lastT = time;
         const elapsed = (time - lastT) / 1000;

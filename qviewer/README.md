@@ -13,12 +13,15 @@ file from your hard disk) and explore it — nothing is uploaded anywhere.
 - **Archive browsing** — list and extract entries from `.zip` (stored + deflate via fflate),
   Quake `.pak` and `.wad` archives, including archives nested inside archives, with
   breadcrumbs for navigation.
-- **BSP viewer (`.bsp`)** — supports classic **v29**, **BSP2** (RMQ 32-bit) and **2PSB**
-  (big-endian BSP2) formats:
+- **BSP viewer (`.bsp`)** — supports classic **v29**, **BSP2** (32-bit) and **BSP2-RMQ**
+  (`2PSB` magic — same little-endian data, only the magic differs) formats:
 
   - 3D WebGL viewer of the map geometry, textured with the map's miptextures,
-    orbit/zoom/pan camera, wireframe mode, and a **texture filter switch**
-    (nearest / linear / nearest + mipmaps).
+    orbit/zoom/pan camera, **WASD fly navigation**, wireframe mode, and a **texture filter
+    switch** (nearest / linear / nearest + mipmaps).
+  - **Lighting**: per-vertex light sampled from the map's lightmaps, with **colored
+    lighting from a sibling `.lit` file** (raw or QLIT-headered) applied automatically
+    when one sits next to the `.bsp` in the same archive.
   - **Texture coverage analysis**: every texture of the map with a thumbnail, and the
     percentage of the map's total surface area covered by it (computed with per-face
     Newell polygon areas). Click a texture to isolate/highlight it in the 3D view.
@@ -26,6 +29,17 @@ file from your hard disk) and explore it — nothing is uploaded anywhere.
   selection, frame selection, animation playback (using the model's group frame intervals),
   wireframe mode, and skin previews. Handles both frame-group header variants found in the
   wild (with/without group bboxes).
+- **Demo player (`.dem`)** — parses NQ client demos (block stream, entity fast updates,
+  clientdata incl. the fixed health/ammo trailer), reconstructs the recorded player's
+  path/origin/viewangles over time, and plays it back first-person on its own map:
+  if the demo's `maps/*.bsp` is present in the same archive it is loaded as the textured
+  world; otherwise the path line is shown alone. Play/pause, scrubbing, speed, follow /
+  free camera.
+- **Sprite viewer (`.spr`)** — SPR v1 frames (incl. frame groups with intervals) played as
+  a 2D animation, palette index 255 transparent.
+- **progs.dat inspector** — QuakeC bytecode browser: function list (with source file,
+  locals, builtins), search, and a statement-level **disassembler** for any function.
+- **TGA images** — uncompressed + RLE, 8/24/32-bit, color-mapped, origin handling.
 - **Audio playback** — `.wav`, `.ogg`, `.mp3` (+oga/opus/flac) entries play in a native
   browser audio player.
 - **Misc viewers** — WAD miptextures, `.lmp` palette images (incl. headerless
@@ -62,9 +76,9 @@ node test/e2e/e2e.mjs
 ## Test data
 
 `testdata/pak0.pak` (Quake shareware data, not committed) is used by the tests, plus
-`testdata/ad_candles.bsp` (a BSP2 map from an Arcane Dimensions release) — the 2PSB
-(big-endian) test variant is generated from it by `test/e2e/make-fixtures.mjs`. Any real
-Quake PAK works; drop it at `testdata/pak0.pak` to run `npm test`.
+`testdata/ad_candles.bsp`/`.lit` (a BSP2 map from an Arcane Dimensions release) — the
+BSP2-RMQ test variant (magic flip) is generated from it by `test/e2e/make-fixtures.mjs`.
+Any real Quake PAK works; drop it at `testdata/pak0.pak` to run `npm test`.
 
 ## Quaddicted.com URLs
 
@@ -77,7 +91,8 @@ Cross-origin failures are reported in the UI with an explanation.
 
 ```
 wasm/                 Rust cdylib compiled to wasm32-unknown-unknown
-  src/lib.rs          PAK, ZIP (central dir), BSP v29/BSP2/2PSB (+coverage), MDL v6, WAD2/3 parsers.
+  src/lib.rs          PAK, ZIP (central dir), BSP v29/BSP2/BSP2-RMQ (+coverage, lightmaps,
+                      .lit), MDL v6, WAD2/3, SPR, DEM, progs.dat parsers.
                       Exports a flat C ABI: qview_alloc / qview_parse_* -> JSON string
                       (+ side binary buffer for pixel/geometry data).
 public/quake_palette.lmp   authentic 768-byte Quake palette

@@ -12,10 +12,12 @@ export async function loadPalette(): Promise<Uint8Array> {
   return p;
 }
 
-/** Convert an 8-bit palette-indexed image to RGBA bytes. */
-export function palToRgba(px: Uint8Array, pal: Uint8Array): Uint8Array {
+/** Convert an 8-bit palette-indexed image to RGBA bytes.
+ * transparentIndex (e.g. 255 for sprites) renders fully transparent. */
+export function palToRgba(px: Uint8Array, pal: Uint8Array, transparentIndex = -1): Uint8Array {
   const out = new Uint8Array(px.length * 4);
   for (let i = 0; i < px.length; i++) {
+    if (px[i] === transparentIndex) continue;
     const pi = px[i] * 3;
     out[i * 4] = pal[pi];
     out[i * 4 + 1] = pal[pi + 1];
@@ -27,7 +29,8 @@ export function palToRgba(px: Uint8Array, pal: Uint8Array): Uint8Array {
 
 /** Draw a palette-indexed image onto a canvas (scaled, pixelated). */
 export function drawPalImage(
-  canvas: HTMLCanvasElement, px: Uint8Array, pal: Uint8Array, w: number, h: number, maxDim = 128
+  canvas: HTMLCanvasElement, px: Uint8Array, pal: Uint8Array, w: number, h: number, maxDim = 128,
+  transparentIndex = -1
 ): void {
   const scale = Math.max(1, Math.floor(maxDim / Math.max(w, h)));
   canvas.width = w * scale;
@@ -38,7 +41,7 @@ export function drawPalImage(
   tmp.height = h;
   const tctx = tmp.getContext('2d')!;
   const img = tctx.createImageData(w, h);
-  img.data.set(palToRgba(px, pal));
+  img.data.set(palToRgba(px, pal, transparentIndex));
   tctx.putImageData(img, 0, 0);
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(tmp, 0, 0, w * scale, h * scale);
