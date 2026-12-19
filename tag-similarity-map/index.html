@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quaddicted Tag Similarity Map</title>
+  <meta name="description" content="Interactive map of how tags on Quaddicted's Quake packages relate to each other.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="layout">
+    <aside id="sidebar">
+      <h1>Tag Similarity Map</h1>
+      <p class="subtitle">How tags on <a href="https://quaddicted.com/reviews/" target="_blank" rel="noopener">Quaddicted</a> packages relate.</p>
+
+      <div class="section">
+        <label for="search">Find a tag</label>
+        <input id="search" type="text" list="tag-datalist" placeholder="e.g. medieval, wizard…" autocomplete="off" spellcheck="false">
+        <datalist id="tag-datalist"></datalist>
+      </div>
+
+      <div class="section">
+        <h2>Filters</h2>
+        <label for="category">Tag category
+          <select id="category"></select>
+        </label>
+        <label for="min-count">Min. packages per tag: <output id="min-count-out"></output>
+          <input id="min-count" type="range" min="1" max="100" value="5">
+        </label>
+        <label for="min-cooc">Min. shared packages per link: <output id="min-cooc-out"></output>
+          <input id="min-cooc" type="range" min="1" max="50" value="3">
+        </label>
+      </div>
+
+      <div class="section">
+        <h2>Similarity</h2>
+        <label for="metric">Metric
+          <select id="metric">
+            <option value="jaccard" selected>Jaccard (recommended)</option>
+            <option value="cosine">Cosine</option>
+            <option value="cooc">Shared package count</option>
+          </select>
+        </label>
+        <label for="layout">Layout
+          <select id="layout">
+            <option value="cose" selected>Force-directed</option>
+            <option value="concentric">Concentric</option>
+            <option value="circle">Circle</option>
+            <option value="grid">Grid</option>
+          </select>
+        </label>
+        <label class="checkbox"><input id="labels" type="checkbox" checked> Show labels for small tags too</label>
+      </div>
+
+      <div class="section buttons">
+        <button id="btn-fit" title="Zoom to fit all tags">Fit view</button>
+        <button id="btn-reset" title="Clear selection and filters">Reset</button>
+      </div>
+
+      <div id="stats" class="section muted"></div>
+    </aside>
+
+    <main id="cy-wrap">
+      <div id="cy"></div>
+      <div id="loading" class="overlay"><div class="spinner"></div><p>Loading packages…</p></div>
+      <div id="error" class="overlay hidden"><p></p></div>
+    </main>
+
+    <aside id="info" class="hidden">
+      <button id="info-close" title="Close">✕</button>
+      <div id="info-content"></div>
+    </aside>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

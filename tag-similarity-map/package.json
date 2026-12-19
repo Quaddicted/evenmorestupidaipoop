@@ -1,0 +1,12 @@
+{
+  "name": "tag-similarity-map",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "scrape": "python3 scripts/scrape.py",
+    "test": "node tests/app.test.mjs"
+  },
+  "devDependencies": {
+    "cytoscape": "^3.30.4"
+  }
+}
