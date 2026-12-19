@@ -29,7 +29,7 @@
         <button type="submit" id="fetch-btn">Fetch URL</button>
       </form>
       <label class="file-label" for="file-input">Open local file</label>
-      <input id="file-input" type="file" accept=".zip,.pak,.pk3,.bsp,.mdl,.lmp,.wal,.wav,.ogg,.mp3,.txt,.ent" hidden>
+      <input id="file-input" type="file" accept=".zip,.pak,.pk3,.bsp,.mdl,.lmp,.wal,.tga,.spr,.dem,.dat,.wav,.ogg,.mp3,.txt,.ent,.lit" hidden>
       <span id="load-status"></span>
     </div>
   </header>
@@ -53,6 +53,11 @@
             <li><strong>.mdl</strong> &mdash; animated 3D model viewer with all skins and frames</li>
             <li><strong>.lmp / .wal</strong> &mdash; texture image viewer</li>
             <li><strong>.wav / .ogg / .mp3</strong> &mdash; audio player</li>
+            <li><strong>.dem</strong> &mdash; demo player: timeline scrubbing, entity replay in 3D over the map, message log and scoreboard</li>
+            <li><strong>.spr</strong> &mdash; animated sprite viewer</li>
+            <li><strong>.dat</strong> &mdash; QuakeC bytecode explorer (functions, disassembly, fields, strings)</li>
+            <li><strong>.tga</strong> &mdash; image viewer</li>
+            <li><strong>.lit</strong> &mdash; applied automatically to the matching .bsp for colored lighting</li>
             <li><strong>.txt / .ent / .qc</strong> &mdash; text viewer</li>
           </ul>
           <p class="hint">Archives inside archives (.pak inside .zip etc.) can be expanded in the tree.

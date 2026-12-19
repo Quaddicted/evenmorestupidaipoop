@@ -5,6 +5,7 @@ use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
 pub use formats::bsp;
+pub use formats::dem;
 pub use formats::mdl;
 
 #[derive(Serialize)]
@@ -78,6 +79,18 @@ impl BspData {
     pub fn entities(&self) -> String {
         self.inner.entities.clone()
     }
+    /// Per-corner lightmap colors (rgb floats, same layout as positions).
+    pub fn colors(&self) -> Vec<f32> {
+        self.inner.colors.clone()
+    }
+    /// Whether the map had usable lightmap data.
+    pub fn has_lighting(&self) -> bool {
+        self.inner.has_lighting
+    }
+    /// e.g. " (colored lighting from .lit)" or "".
+    pub fn lighting_label(&self) -> String {
+        self.inner.lighting_label.clone()
+    }
     pub fn warnings(&self) -> String {
         self.inner.warnings.join("\n")
     }
@@ -86,6 +99,14 @@ impl BspData {
 #[wasm_bindgen]
 pub fn parse_bsp(data: &[u8]) -> Result<BspData, JsError> {
     let inner = bsp::parse(data).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(BspData { inner })
+}
+
+/// Parse a BSP with an optional companion .lit file for colored lighting.
+#[wasm_bindgen]
+pub fn parse_bsp_with_lit(data: &[u8], lit: Option<Vec<u8>>) -> Result<BspData, JsError> {
+    let inner =
+        bsp::parse_with_lit(data, lit.as_deref()).map_err(|e| JsError::new(&e.to_string()))?;
     Ok(BspData { inner })
 }
 
@@ -186,6 +207,175 @@ pub fn parse_wal(data: &[u8], palette: Option<Vec<u8>>) -> Result<WalData, JsErr
     let inner = formats::wal::parse(data, palette.as_deref())
         .map_err(|e| JsError::new(&e.to_string()))?;
     Ok(WalData { inner })
+}
+
+/// Parse a Quake .spr sprite file.
+#[wasm_bindgen]
+pub struct SprData {
+    inner: formats::spr::Spr,
+}
+
+#[wasm_bindgen]
+impl SprData {
+    pub fn sprite_type(&self) -> i32 {
+        self.inner.sprite_type
+    }
+    pub fn type_label(&self) -> String {
+        self.inner.type_label.clone()
+    }
+    pub fn num_frames(&self) -> u32 {
+        self.inner.num_frames
+    }
+    /// JSON array of frames: [{width, height, originX, originY, interval}]
+    pub fn frames_json(&self) -> String {
+        serde_json::to_string(&self.inner.frames).unwrap_or_else(|_| "[]".into())
+    }
+    /// RGBA pixels of all frames concatenated.
+    pub fn pixels(&self) -> Vec<u8> {
+        self.inner.pixels.clone()
+    }
+    pub fn warnings(&self) -> String {
+        self.inner.warnings.join("\n")
+    }
+}
+
+#[wasm_bindgen]
+pub fn parse_spr(data: &[u8]) -> Result<SprData, JsError> {
+    let inner = formats::spr::parse(data).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(SprData { inner })
+}
+
+/// Parse a QuakeC progs.dat file (v6).
+#[wasm_bindgen]
+pub struct ProgsData {
+    inner: formats::progs::Progs,
+}
+
+#[wasm_bindgen]
+impl ProgsData {
+    /// JSON summary: {version, crc, numStatements, numFunctions, ...}
+    pub fn summary_json(&self) -> String {
+        serde_json::to_string(&self.inner.summary).unwrap_or_else(|_| "{}".into())
+    }
+    /// JSON array of functions: [{name, file, firstStatement, numStatements,
+    /// parmStart, locals, numParms, parmSizes}]
+    pub fn functions_json(&self) -> String {
+        serde_json::to_string(&self.inner.functions).unwrap_or_else(|_| "[]".into())
+    }
+    /// JSON array of global defs: [{name, ofs, typeName, saved}]
+    pub fn globals_json(&self) -> String {
+        serde_json::to_string(&self.inner.globals).unwrap_or_else(|_| "[]".into())
+    }
+    /// JSON array of entity field defs: [{name, ofs, typeName, saved}]
+    pub fn fields_json(&self) -> String {
+        serde_json::to_string(&self.inner.fields).unwrap_or_else(|_| "[]".into())
+    }
+    /// Disassembly of one function as JSON lines: [{addr, op, a, b, c, sa, sb, sc}]
+    pub fn disasm_json(&self, func_index: usize) -> Result<String, JsError> {
+        let lines = self.inner.disasm(func_index).map_err(|e| JsError::new(&e.to_string()))?;
+        serde_json::to_string(&lines).map_err(|e| JsError::new(&e.to_string()))
+    }
+    /// All strings of the string table (JSON array).
+    pub fn strings_json(&self) -> String {
+        serde_json::to_string(&self.inner.strings()).unwrap_or_else(|_| "[]".into())
+    }
+    /// Raw global floats (for data inspection).
+    pub fn global_values(&self) -> Vec<f32> {
+        self.inner.global_values()
+    }
+}
+
+#[wasm_bindgen]
+pub fn parse_progs(data: &[u8]) -> Result<ProgsData, JsError> {
+    let inner = formats::progs::parse(data).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(ProgsData { inner })
+}
+
+/// Parse a Quake .dem demo file (NQ protocol 29; older demos get metadata only).
+#[wasm_bindgen]
+pub struct DemData {
+    inner: dem::Demo,
+}
+
+#[wasm_bindgen]
+impl DemData {
+    /// JSON info: {track, protocol, maxclients, gametype, levelname, models[],
+    /// sounds[], duration, numFrames, numBlocks}
+    pub fn info_json(&self) -> String {
+        serde_json::to_string(&self.inner.info).unwrap_or_else(|_| "{}".into())
+    }
+    /// JSON array of players: [{name, frags, colors, shirt, pants}]
+    pub fn players_json(&self) -> String {
+        serde_json::to_string(&self.inner.players).unwrap_or_else(|_| "[]".into())
+    }
+    /// JSON array of events: [{time, kind, text}]
+    pub fn events_json(&self) -> String {
+        serde_json::to_string(&self.inner.events).unwrap_or_else(|_| "[]".into())
+    }
+    /// Whether the entity timeline could be decoded.
+    pub fn entity_replay(&self) -> bool {
+        self.inner.entity_replay
+    }
+    pub fn view_entity(&self) -> u32 {
+        self.inner.view_entity
+    }
+    pub fn duration(&self) -> f32 {
+        self.inner.info.duration
+    }
+    pub fn num_frames(&self) -> u32 {
+        self.inner.info.num_frames
+    }
+    /// Frame times (numFrames).
+    pub fn frame_times(&self) -> Vec<f32> {
+        self.inner.frame_times.clone()
+    }
+    /// Entity counts per frame (numFrames).
+    pub fn frame_counts(&self) -> Vec<u32> {
+        self.inner.frame_counts.clone()
+    }
+    /// Entity numbers, packed per frame (sum of frameCounts).
+    pub fn ent_nums(&self) -> Vec<u32> {
+        self.inner.ent_nums.clone()
+    }
+    /// Per-entity metadata bytes: model, frame, skin, effects (4 per entity).
+    pub fn ent_meta(&self) -> Vec<u8> {
+        self.inner.ent_meta.clone()
+    }
+    /// Per-entity origin+angles (6 floats per entity).
+    pub fn ent_data(&self) -> Vec<f32> {
+        self.inner.ent_data.clone()
+    }
+    /// Recorded client viewangles per frame.
+    pub fn frame_viewangles(&self) -> Vec<f32> {
+        let mut v = Vec::with_capacity(self.inner.frame_viewangles.len() * 3);
+        for a in &self.inner.frame_viewangles {
+            v.extend_from_slice(a);
+        }
+        v
+    }
+    /// Static entities (svc_spawnstatic), stored once.
+    pub fn static_nums(&self) -> Vec<u32> {
+        self.inner.static_nums.clone()
+    }
+    pub fn static_meta(&self) -> Vec<u8> {
+        self.inner.static_meta.clone()
+    }
+    pub fn static_data(&self) -> Vec<f32> {
+        self.inner.static_data.clone()
+    }
+    /// Per-frame client health.
+    pub fn frame_health(&self) -> Vec<i32> {
+        self.inner.frame_health.clone()
+    }
+    pub fn warnings(&self) -> String {
+        self.inner.warnings.join("\n")
+    }
+}
+
+#[wasm_bindgen]
+pub fn parse_dem(data: &[u8]) -> Result<DemData, JsError> {
+    let inner = dem::parse(data).map_err(|e| JsError::new(&e.to_string()))?;
+    Ok(DemData { inner })
 }
 
 /// Guess whether a file is a supported archive.

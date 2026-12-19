@@ -3,9 +3,9 @@ import * as qp from '../../pkg/quadparse.js';
 import { Scene3D, toolbar, body, rgbaToCanvas, warningsBar, applyFilterMode, filterModeSelect } from '../scene.js';
 
 export class BspViewer {
-  constructor(content, node) {
+  constructor(content, node, lit) {
     this.node = node;
-    const bsp = qp.parse_bsp(node.buf);
+    const bsp = lit ? qp.parse_bsp_with_lit(node.buf, lit) : qp.parse_bsp(node.buf);
     this.bsp = bsp;
     this.textures = JSON.parse(bsp.textures_json());
     this.pixels = bsp.tex_pixels();
@@ -55,6 +55,7 @@ export class BspViewer {
     }
 
     this.build3D();
+    bar.appendChild(this.scene.flyToggleButton());
     this.buildTextureTable();
     this.buildEntities();
     this.showTab('view3d');
@@ -68,70 +69,30 @@ export class BspViewer {
 
   build3D() {
     const pane = this.panes.view3d;
-    const bsp = this.bsp;
-    const positions = bsp.positions();
-    const uvs = bsp.uvs();
-    const groups = this.groups;
 
     this.scene = new Scene3D(pane);
     const scene = this.scene.scene;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const sun = new THREE.DirectionalLight(0xffffff, 0.85);
-    sun.position.set(0.4, 0.9, 0.3);
-    scene.add(sun);
-
-    // Merge all groups into one geometry using a single texture atlas is
-    // overkill; instead create one mesh per texture group.
-    const groupCount = groups.length / 3;
-    const group = new THREE.Group();
-    let texPixOfs = 0;
-    const triVerts = 3;
-
-    // compute pixel offsets of each texture (in first-use order, same as stats)
-    const stats = this.textures;
-    const offsets = [];
-    for (const t of stats) { offsets.push(texPixOfs); texPixOfs += t.width * t.height * 4; }
-
-    for (let g = 0; g < groupCount; g++) {
-      const texIdx = groups[g * 3];
-      const firstTri = groups[g * 3 + 1];
-      const triCount = groups[g * 3 + 2];
-      const t = stats[texIdx];
-      if (!t) continue;
-
-      const vStart = firstTri * triVerts;
-      const vCount = triCount * triVerts;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(positions.slice(vStart * 3, (vStart + vCount) * 3), 3));
-      geo.setAttribute('uv', new THREE.BufferAttribute(uvs.slice(vStart * 2, (vStart + vCount) * 2), 2));
-      // scale uv from texel space to 0..1
-      const uvAttr = geo.getAttribute('uv');
-      for (let i = 0; i < uvAttr.count; i++) {
-        uvAttr.setXY(i, uvAttr.getX(i) / t.width, uvAttr.getY(i) / t.height);
-      }
-      geo.computeVertexNormals();
-
-      const canvas = rgbaToCanvas(this.pixels.subarray(offsets[texIdx], offsets[texIdx] + t.width * t.height * 4), t.width, t.height);
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.magFilter = THREE.NearestFilter;
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
-      tex.wrapS = THREE.RepeatWrapping;
-      tex.wrapT = THREE.RepeatWrapping;
-      tex.colorSpace = THREE.SRGBColorSpace;
-      this.glTextures.push(tex);
-      const mat = new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
-      const mesh = new THREE.Mesh(geo, mat);
-      group.add(mesh);
+    // with lightmaps we render unlit (vertex colors); without, fake it
+    if (!this.bsp.has_lighting()) {
+      scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+      const sun = new THREE.DirectionalLight(0xffffff, 0.85);
+      sun.position.set(0.4, 0.9, 0.3);
+      scene.add(sun);
     }
+
+    const { group, glTextures } = buildBspMeshes(this.bsp, this.filterMode);
+    this.glTextures.push(...glTextures);
     scene.add(group);
 
     group.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(group);
     this.scene.fitToBox(box);
     const size = box.getSize(new THREE.Vector3());
+    this.scene.setFlySpeed(Math.max(size.length() / 6, 32));
     this.scene.setInfo(
-      `${this.bsp.num_triangles()} triangles · ${this.textures.length} textures · bounds ${size.x.toFixed(0)}×${size.y.toFixed(0)}×${size.z.toFixed(0)} units`
+      `${this.bsp.num_triangles()} triangles · ${this.textures.length} textures · bounds ${size.x.toFixed(0)}×${size.y.toFixed(0)}×${size.z.toFixed(0)} units` +
+        this.bsp.lighting_label()
     );
   }
 
@@ -201,4 +162,63 @@ export class BspViewer {
   dispose() {
     this.scene?.dispose();
   }
+}
+
+/// Build one textured mesh per texture group from a parsed BSP.
+/// Shared by the BSP viewer and the demo player. Returns { group, glTextures }.
+export function buildBspMeshes(bsp, filterMode = 'hybrid') {
+  const positions = bsp.positions();
+  const uvs = bsp.uvs();
+  const groups = bsp.groups();
+  const stats = JSON.parse(bsp.textures_json());
+  const pixels = bsp.tex_pixels();
+  const hasLight = bsp.has_lighting();
+  const colors = hasLight ? bsp.colors() : null;
+
+  const groupCount = groups.length / 3;
+  const group = new THREE.Group();
+  const glTextures = [];
+  let texPixOfs = 0;
+  const triVerts = 3;
+
+  const offsets = [];
+  for (const t of stats) { offsets.push(texPixOfs); texPixOfs += t.width * t.height * 4; }
+
+  for (let g = 0; g < groupCount; g++) {
+    const texIdx = groups[g * 3];
+    const firstTri = groups[g * 3 + 1];
+    const triCount = groups[g * 3 + 2];
+    const t = stats[texIdx];
+    if (!t) continue;
+
+    const vStart = firstTri * triVerts;
+    const vCount = triCount * triVerts;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions.slice(vStart * 3, (vStart + vCount) * 3), 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs.slice(vStart * 2, (vStart + vCount) * 2), 2));
+    const uvAttr = geo.getAttribute('uv');
+    for (let i = 0; i < uvAttr.count; i++) {
+      uvAttr.setXY(i, uvAttr.getX(i) / t.width, uvAttr.getY(i) / t.height);
+    }
+    geo.computeVertexNormals();
+    if (hasLight) {
+      geo.setAttribute('color', new THREE.BufferAttribute(colors.slice(vStart * 3, (vStart + vCount) * 3), 3));
+    }
+
+    const canvas = rgbaToCanvas(pixels.subarray(offsets[texIdx], offsets[texIdx] + t.width * t.height * 4), t.width, t.height);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    glTextures.push(tex);
+    const mat = hasLight
+      ? new THREE.MeshBasicMaterial({ map: tex, vertexColors: true, side: THREE.DoubleSide })
+      : new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    group.add(mesh);
+  }
+  applyFilterMode(glTextures, filterMode);
+  return { group, glTextures };
 }

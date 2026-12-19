@@ -130,6 +130,7 @@ export class MdlViewer {
         applyFilterMode(this.glTextures, mode);
       })
     );
+    wrap.appendChild(this.scene.flyToggleButton());
 
     const play = document.createElement('button');
     play.textContent = '❚❚';

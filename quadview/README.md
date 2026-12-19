@@ -25,10 +25,30 @@ building; run `wasm-pack build` only after changing Rust code.
 - **MDL viewer** (`progs/*.mdl`, Quake 1 version 6):
   - 3D model viewer with all frames (animation playback, frame slider,
     frame names) and all skins, with correct skin-seam UV handling
+- **Demo player** (`.dem`) — full Quake demo playback: timeline scrubbing with
+  play/pause and speed control, entity replay rendered in 3D over the demo's
+  map (entities as colored markers, the viewed player in green), first-person
+  POV camera mode using the recorded view angles, message log, and a
+  scoreboard. Standard protocol-29 demos are fully replayed; ancient
+  pre-release demos (protocol 15, e.g. the shareware demo1.dem) fall back to
+  metadata, log and scoreboard only
+- **Sprite viewer** (`.spr`) — every frame decoded with the Quake palette
+  (index 255 transparent), animated preview honoring per-frame group intervals,
+  origin/scale display, and a frame strip
+- **QuakeC explorer** (`progs.dat`) — parses v6 bytecode: function list with
+  source files and builtin numbers, per-function bytecode disassembly with
+  symbolized operands, global variables, entity fields, and the string table
 - **Audio player** — `.wav`, `.ogg` and `.mp3` (plus `.oga`, `.opus`,
   `.aiff`), decoded natively by the browser
 - **Texture viewers** — Quake `.lmp` images (headerless images with known or
-  guessed dimensions, e.g. `conchars.lmp`) and Quake 2 `.wal` textures
+  guessed dimensions, e.g. `conchars.lmp`), Quake 2 `.wal` textures, and
+  `.tga` images (uncompressed/RLE, 16/24/32 bpp, colormapped)
+- **Lighting** — BSP geometry is shaded per-corner from the map's lightmaps
+  (with GL-style overbright). A `.lit` file (QLIT v1 colored lighting) sitting
+  next to a `.bsp` in the same archive is applied automatically
+- **Fly mode** — both 3D viewers have a WASD fly mode with pointer-lock mouse
+  look (click the view, then fly; Space/C up, Q/E down, Shift boost, Esc to
+  return to orbit)
 - **Text / hex viewers** for `.txt`, `.ent`, `.qc`, etc. and unknown binaries
 - A palette found in the archive (`palette.lmp` / `gfx/palette.lmp`) is used for
   image decoding when present; otherwise the standard Quake 1 palette is used.
