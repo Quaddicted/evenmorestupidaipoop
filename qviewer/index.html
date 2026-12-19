@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>QViewer — Quake archive &amp; map explorer</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header id="topbar">
+    <div id="logo">Q<span>Viewer</span></div>
+    <div id="loaders">
+      <form id="urlform">
+        <input id="urlinput" type="url" placeholder="https://www.quaddicted.com/files/... (.zip / .pak / .bsp / .mdl)" />
+        <button type="submit">Load URL</button>
+      </form>
+      <label id="filelabel">Open file<input id="fileinput" type="file" multiple accept=".zip,.pak,.bsp,.mdl,.wad,.lmp,.spr,.pcx,.txt,.dat,.qc" /></label>
+    </div>
+  </header>
+  <div id="crumbs"></div>
+  <main>
+    <aside id="sidebar"><div id="filelist"></div></aside>
+    <section id="viewer"></section>
+  </main>
+  <footer id="statusline">Ready. Everything is parsed client-side in WebAssembly — nothing is uploaded anywhere.</footer>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
