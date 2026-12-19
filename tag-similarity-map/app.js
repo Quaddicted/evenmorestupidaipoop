@@ -18,15 +18,14 @@
     error: document.getElementById("error"),
     stats: document.getElementById("stats"),
     search: document.getElementById("search"),
-    datalist: document.getElementById("tag-datalist"),
+    datalist: document.getElementById("pkg-datalist"),
     category: document.getElementById("category"),
-    minCount: document.getElementById("min-count"),
-    minCountOut: document.getElementById("min-count-out"),
-    minCooc: document.getElementById("min-cooc"),
-    minCoocOut: document.getElementById("min-cooc-out"),
+    maxNodes: document.getElementById("max-nodes"),
+    maxNodesOut: document.getElementById("max-nodes-out"),
+    minShared: document.getElementById("min-shared"),
+    minSharedOut: document.getElementById("min-shared-out"),
     metric: document.getElementById("metric"),
     layout: document.getElementById("layout"),
-    labels: document.getElementById("labels"),
     btnFit: document.getElementById("btn-fit"),
     btnReset: document.getElementById("btn-reset"),
     info: document.getElementById("info"),
@@ -35,10 +34,11 @@
   };
 
   let packages = [];
-  let tags = new Map();      // full tag -> {category, label, count, pkgIdx:Set<number>}
-  let cooc = new Map();      // key "a||b" (a<b) -> shared count
+  let tags = new Map();        // full tag -> { category, label, count, pkgIdx: [] }
+  let matrixCache = new Map(); // category key -> Uint16Array of pair counts
   let cy = null;
   let selectedNode = null;
+  let sharedMatrix = null;
 
   // ---------- data ----------
 
@@ -51,79 +51,104 @@
   function buildIndex() {
     tags = new Map();
     packages.forEach((pkg, idx) => {
+      pkg.idx = idx;
       for (const fullTag of pkg.tags) {
         let entry = tags.get(fullTag);
         if (!entry) {
           const { category, label } = splitTag(fullTag);
-          entry = { category, label, count: 0, pkgIdx: new Set() };
+          entry = { category, label, count: 0, pkgIdx: [] };
           tags.set(fullTag, entry);
         }
         entry.count++;
-        entry.pkgIdx.add(idx);
+        entry.pkgIdx.push(idx);
       }
     });
+  }
 
-    cooc = new Map();
-    for (const pkg of packages) {
-      const list = pkg.tags;
-      for (let i = 0; i < list.length; i++) {
-        for (let j = i + 1; j < list.length; j++) {
-          const a = list[i] < list[j] ? list[i] : list[j];
-          const b = list[i] < list[j] ? list[j] : list[i];
-          const key = a + "||" + b;
-          cooc.set(key, (cooc.get(key) || 0) + 1);
+  function computeSharedMatrix(category) {
+    const n = packages.length;
+    const matrix = new Uint16Array(n * n);
+    for (const [fullTag, entry] of tags) {
+      if (category !== "all" && entry.category !== category) continue;
+      const list = entry.pkgIdx;
+      for (let a = 0; a < list.length; a++) {
+        const i = list[a];
+        for (let b = a + 1; b < list.length; b++) {
+          const j = list[b];
+          matrix[Math.min(i, j) * n + Math.max(i, j)]++;
         }
       }
     }
+    matrixCache.set(category, matrix);
+    return matrix;
   }
 
-  function weight(metric, shared, ca, cb) {
-    if (metric === "cooc") return shared;
-    if (metric === "cosine") return shared / Math.sqrt(ca * cb);
-    return shared / (ca + cb - shared); // jaccard
+  function sharedTagsOf(i, j) {
+    const set = new Set(packages[i].tags);
+    return packages[j].tags.filter((t) => set.has(t));
+  }
+
+  function weight(metric, shared, sizeA, sizeB) {
+    if (metric === "shared") return shared;
+    if (metric === "cosine") return shared / Math.sqrt(sizeA * sizeB);
+    return shared / (sizeA + sizeB - shared); // jaccard
+  }
+
+  function primaryCategory(pkg) {
+    const first = pkg.tags.find((t) => tags.get(t).category !== "game" && tags.get(t).category !== "source");
+    return first ? tags.get(first).category : (pkg.tags[0] ? tags.get(pkg.tags[0]).category : "other");
   }
 
   // ---------- graph ----------
 
+  function rankOrder() {
+    return packages
+      .map((p) => p.idx)
+      .sort((a, b) =>
+        (packages[b].rating ?? -1) - (packages[a].rating ?? -1) ||
+        (packages[b].ratingsCount || 0) - (packages[a].ratingsCount || 0) ||
+        a - b);
+  }
+
   function currentFilter() {
     return {
       category: els.category.value || "all",
-      minCount: Number(els.minCount.value),
-      minCooc: Number(els.minCooc.value),
+      maxNodes: Number(els.maxNodes.value) || packages.length,
+      minShared: Number(els.minShared.value),
     };
   }
 
-  function visibleTags() {
-    const { category, minCount } = currentFilter();
-    return [...tags.entries()]
-      .filter(([t, info]) => info.count >= minCount && (category === "all" || info.category === category))
-      .map(([t]) => t);
-  }
-
   function buildElements() {
-    const { minCooc } = currentFilter();
+    const { category, maxNodes, minShared } = currentFilter();
     const metric = els.metric.value;
-    const nodeSet = new Set(visibleTags());
 
-    const nodes = [...nodeSet].map((t) => {
-      const info = tags.get(t);
-      return { data: { id: t, label: info.label, category: info.category, count: info.count } };
+    const nodeIds = rankOrder().slice(0, maxNodes);
+    const nodeSet = new Set(nodeIds);
+    const n = packages.length;
+
+    const nodes = nodeIds.map((i) => {
+      const p = packages[i];
+      return { data: { id: String(i), label: p.title, category: primaryCategory(p), rating: p.rating ?? 0, ratingCount: p.ratingsCount || 0 } };
     });
 
+    const MAX_EDGES = 250000;
     const edges = [];
-    for (const [key, shared] of cooc) {
-      const sep = key.indexOf("||");
-      const a = key.slice(0, sep);
-      const b = key.slice(sep + 2);
-      if (!nodeSet.has(a) || !nodeSet.has(b) || shared < minCooc) continue;
-      const w = weight(metric, shared, tags.get(a).count, tags.get(b).count);
-      edges.push({ data: { id: key, source: a, target: b, weight: w, shared } });
+    for (const i of nodeIds) {
+      for (let j = i + 1; j < n; j++) {
+        if (!nodeSet.has(j)) continue;
+        const shared = sharedMatrix[i * n + j];
+        if (shared < minShared) continue;
+        if (edges.length >= MAX_EDGES) {
+          edges.capped = true;
+          break;
+        }
+        const w = weight(metric, shared, packages[i].tags.length, packages[j].tags.length);
+        edges.push({ data: { id: `${i}|${j}`, source: String(i), target: String(j), weight: w, shared, pairA: i, pairB: j } });
+      }
+      if (edges.capped) break;
     }
     return nodes.concat(edges);
   }
-
-  function nodeCount(t) { return tags.get(t).count; }
-  function edgeWeight(e) { return e.data("weight"); }
 
   function runLayout(animate = true) {
     const name = els.layout.value || "cose";
@@ -133,6 +158,9 @@
   function rebuild(relayout = true) {
     selectedNode = null;
     hideInfo();
+    const { category } = currentFilter();
+    sharedMatrix = matrixCache.get(category);
+    if (!sharedMatrix) sharedMatrix = computeSharedMatrix(category);
     cy.elements().remove();
     cy.add(buildElements());
     updateStats();
@@ -141,77 +169,73 @@
   }
 
   function updateStats() {
-    const n = cy.nodes().length;
-    const m = cy.edges().length;
-    els.stats.textContent = `${n} tags · ${m} links · ${packages.length} packages`;
+    els.stats.textContent = `${cy.nodes().length} packages · ${cy.edges().length} links · ${packages.length} total` +
+      (cy.edges().length >= 250000 ? " · link limit reached" : "");
   }
 
   function refreshWeights() {
     const metric = els.metric.value;
     cy.edges().forEach((e) => {
-      const w = weight(metric, e.data("shared"), nodeCount(e.source().id()), nodeCount(e.target().id()));
+      const w = weight(metric, e.data("shared"),
+        packages[e.data("pairA")].tags.length, packages[e.data("pairB")].tags.length);
       e.data("weight", w);
     });
   }
 
   // ---------- info panel ----------
 
-  function tagUrl(t) {
-    return "https://quaddicted.com/reviews/?include=" + encodeURIComponent(t);
-  }
   function pkgUrl(p) {
     return "https://quaddicted.com/db/v2/maps/" + p.id;
   }
 
-  function topMaps(t, limit = 8) {
-    const idx = tags.get(t).pkgIdx;
-    return [...idx]
-      .map((i) => packages[i])
-      .filter((p) => p.rating != null)
-      .sort((x, y) => (y.rating - x.rating) || (y.ratingsCount - x.ratingsCount))
-      .slice(0, limit);
-  }
+  function showPkgInfo(i) {
+    const p = packages[i];
+    const node = cy.getElementById(String(i));
+    const related = node.nonempty() && node.connectedEdges().length
+      ? node.connectedEdges().map((e) => {
+          const other = e.source().id() === String(i) ? e.target().id() : e.source().id();
+          return { idx: Number(other), weight: e.data("weight"), shared: e.data("shared") };
+        }).sort((a, b) => b.weight - a.weight).slice(0, 10)
+      : [];
 
-  function showTagInfo(t) {
-    const info = tags.get(t);
-    const related = cy.edges(`[source = "${t}"], [target = "${t}"]`)
-      .map((e) => {
-        const other = e.source().id() === t ? e.target() : e.source();
-        return { tag: other.id(), label: other.data("label"), weight: e.data("weight"), shared: e.data("shared") };
-      })
-      .sort((a, b) => b.weight - a.weight)
-      .slice(0, 10);
+    const rows = related.map((r) => {
+      const rp = packages[r.idx];
+      return `<tr><td><a href="#" data-pkg="${r.idx}">${escapeHtml(rp.title)}</a></td><td class="num">${r.shared}</td></tr>`;
+    }).join("");
 
-    const rows = related.map((r) =>
-      `<tr><td><a href="#" data-tag="${r.tag}">${r.label}</a></td><td class="num">${r.shared}</td></tr>`
-    ).join("");
-
-    const maps = topMaps(t).map((p) =>
-      `<li><a href="${pkgUrl(p)}" target="_blank" rel="noopener">${escapeHtml(p.title)}</a> <span class="muted">(${p.rating.toFixed(1)})</span></li>`
-    ).join("");
+    const tagBadges = p.tags.map((t) => `<span class="badge">${escapeHtml(tags.get(t).label)}</span>`).join("");
 
     els.infoContent.innerHTML = `
-      <h3>${escapeHtml(info.label)}</h3>
-      <div class="tag-category">${escapeHtml(t)}</div>
-      <span class="badge">${info.count} packages</span>
-      <span class="badge">${cy.getElementById(t).connectedEdges().length} links shown</span>
-      <h4>Most similar tags</h4>
-      ${rows ? `<table><tr><th>Tag</th><th>Shared</th></tr>${rows}</table>` : '<p class="muted">No visible links — lower the filters.</p>'}
-      ${maps ? `<h4>Top rated packages</h4><ul>${maps}</ul>` : ""}
-      <a class="qlink" href="${tagUrl(t)}" target="_blank" rel="noopener">Browse on Quaddicted →</a>
+      <h3>${escapeHtml(p.title)}</h3>
+      <div class="tag-category">by ${escapeHtml(p.author)}</div>
+      ${p.rating != null ? `<span class="badge">★ ${p.rating.toFixed(1)}</span>` : ""}
+      ${p.ratingsCount ? `<span class="badge">${p.ratingsCount} ratings</span>` : ""}
+      <span class="badge">${p.tags.length} tags</span>
+      ${node.nonempty() ? `<span class="badge">${node.connectedEdges().length} links shown</span>` : '<span class="badge muted">not in current view</span>'}
+      <h4>Tags</h4>
+      <div>${tagBadges}</div>
+      <h4>Most similar packages</h4>
+      ${rows ? `<table><tr><th>Package</th><th>Shared tags</th></tr>${rows}</table>` : '<p class="muted">No visible links — lower the filters.</p>'}
+      <a class="qlink" href="${pkgUrl(p)}" target="_blank" rel="noopener">View on Quaddicted →</a>
     `;
     els.info.classList.remove("hidden");
   }
 
   function showEdgeInfo(e) {
-    const a = e.source().data("label");
-    const b = e.target().data("label");
+    const a = packages[e.data("pairA")];
+    const b = packages[e.data("pairB")];
+    const shared = sharedTagsOf(e.data("pairA"), e.data("pairB"));
+    const badges = shared.map((t) => `<span class="badge">${escapeHtml(tags.get(t).label)}</span>`).join(" ");
     els.infoContent.innerHTML = `
-      <h3>${escapeHtml(a)} ↔ ${escapeHtml(b)}</h3>
-      <span class="badge">${e.data("shared")} shared packages</span>
+      <h3>${escapeHtml(a.title)} ↔ ${escapeHtml(b.title)}</h3>
+      <span class="badge">${e.data("shared")} shared tags</span>
       <span class="badge">similarity ${e.data("weight").toFixed(3)}</span>
-      <h4>Filter by both</h4>
-      <a class="qlink" href="${tagUrl(e.source().id())}&exclude=&include=${encodeURIComponent(e.target().id())}" target="_blank" rel="noopener">Packages with both tags on Quaddicted →</a>
+      <h4>Shared tags</h4>
+      <div>${badges}</div>
+      <div style="margin-top:10px">
+        <a class="qlink" href="${pkgUrl(a)}" target="_blank" rel="noopener">${escapeHtml(a.title)} on Quaddicted →</a><br>
+        <a class="qlink" href="${pkgUrl(b)}" target="_blank" rel="noopener">${escapeHtml(b.title)} on Quaddicted →</a>
+      </div>
     `;
     els.info.classList.remove("hidden");
   }
@@ -221,7 +245,7 @@
   }
 
   function escapeHtml(s) {
-    return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
   function selectNode(node) {
@@ -232,7 +256,7 @@
     connected.addClass("highlighted");
     node.addClass("selected");
     cy.center(node);
-    showTagInfo(node.id());
+    showPkgInfo(Number(node.id()));
   }
 
   function clearSelection() {
@@ -246,17 +270,18 @@
   function initControls() {
     const categories = ["all", ...[...new Set([...tags.values()].map((i) => i.category))].sort()];
     els.category.innerHTML = categories
-      .map((c) => `<option value="${c}">${c === "all" ? "All categories" : c}</option>`)
+      .map((c) => `<option value="${c}">${c === "all" ? "All tag categories" : `Only ${c} tags`}</option>`)
       .join("");
 
-    const sortedTags = [...tags.keys()].sort((a, b) => tags.get(a).count - tags.get(b).count);
-    els.datalist.innerHTML = sortedTags
-      .map((t) => `<option value="${t}">`)
-      .join("");
+    const byRating = rankOrder();
+    els.datalist.innerHTML = byRating.map((i) => {
+      const p = packages[i];
+      return `<option value="${escapeHtml(p.title)}">`;
+    }).join("");
 
-    els.minCount.max = Math.max(10, tags.get(sortedTags[sortedTags.length - 1]).count);
-    els.minCountOut.value = els.minCount.value;
-    els.minCoocOut.value = els.minCooc.value;
+    els.maxNodes.max = packages.length;
+    els.maxNodesOut.value = els.maxNodes.value;
+    els.minSharedOut.value = els.minShared.value;
 
     const debounced = (fn, ms) => {
       let h;
@@ -268,31 +293,28 @@
 
     const onFilterChange = debounced(() => rebuild(true), 350);
     els.category.addEventListener("change", () => rebuild(true));
-    els.minCount.addEventListener("input", () => {
-      els.minCountOut.value = els.minCount.value;
+    els.maxNodes.addEventListener("input", () => {
+      els.maxNodesOut.value = els.maxNodes.value;
       onFilterChange();
     });
-    els.minCooc.addEventListener("input", () => {
-      els.minCoocOut.value = els.minCooc.value;
+    els.minShared.addEventListener("input", () => {
+      els.minSharedOut.value = els.minShared.value;
       onFilterChange();
     });
     els.metric.addEventListener("change", () => {
       refreshWeights();
-      if (selectedNode) showTagInfo(selectedNode.id());
+      if (selectedNode) showPkgInfo(Number(selectedNode.id()));
     });
     els.layout.addEventListener("change", () => runLayout());
-    els.labels.addEventListener("change", () => {
-      cy.nodes().data("_labelToggle", els.labels.checked ? 1 : 0);
-    });
 
     els.btnFit.addEventListener("click", () => cy.fit(undefined, 40));
     els.btnReset.addEventListener("click", () => {
       els.category.value = "all";
-      els.minCount.value = 5;
-      els.minCooc.value = 3;
+      els.maxNodes.value = Math.min(300, packages.length);
+      els.minShared.value = 4;
       els.metric.value = "jaccard";
-      els.minCountOut.value = els.minCount.value;
-      els.minCoocOut.value = els.minCooc.value;
+      els.maxNodesOut.value = els.maxNodes.value;
+      els.minSharedOut.value = els.minShared.value;
       els.search.value = "";
       clearSelection();
       rebuild(true);
@@ -300,22 +322,33 @@
     els.infoClose.addEventListener("click", clearSelection);
 
     els.search.addEventListener("change", () => {
-      const q = els.search.value.trim();
-      const node = q && cy.getElementById(q).nonempty() ? cy.getElementById(q) : null;
-      if (node) {
-        if (node.visible()) selectNode(node);
-        else {
-          els.category.value = tags.get(q).category;
-          els.minCount.value = "1";
-          els.minCountOut.value = "1";
-          rebuild(false);
-          selectNode(cy.getElementById(q));
-        }
-      } else if (q) {
-        els.search.setCustomValidity("Unknown tag");
+      const q = els.search.value.trim().toLowerCase();
+      if (!q) return;
+      const idx = packages.findIndex((p) => p.title.toLowerCase() === q);
+      if (idx === -1) {
+        els.search.setCustomValidity("Unknown package title");
         els.search.reportValidity();
         setTimeout(() => els.search.setCustomValidity(""), 1500);
+        return;
       }
+      if (cy.getElementById(String(idx)).nonempty()) {
+        selectNode(cy.getElementById(String(idx)));
+      } else {
+        els.maxNodes.value = packages.length;
+        els.maxNodesOut.value = packages.length;
+        rebuild(false);
+        selectNode(cy.getElementById(String(idx)));
+      }
+    });
+
+    els.infoContent.addEventListener("click", (e) => {
+      const link = e.target.closest("a[data-pkg]");
+      if (!link) return;
+      e.preventDefault();
+      const idx = Number(link.dataset.pkg);
+      const node = cy.getElementById(String(idx));
+      if (node.nonempty()) selectNode(node);
+      else showPkgInfo(idx);
     });
   }
 
@@ -327,26 +360,26 @@
         { selector: "node", style: {
           "background-color": (n) => CATEGORY_COLORS[n.data("category")] || CATEGORY_COLORS.other,
           "label": "data(label)",
-          "width": (n) => 10 + 28 * Math.sqrt(n.data("count") / 1926) * 3,
-          "height": (n) => 10 + 28 * Math.sqrt(n.data("count") / 1926) * 3,
-          "font-size": 9,
+          "width": (n) => 8 + 10 * n.data("rating"),
+          "height": (n) => 8 + 10 * n.data("rating"),
+          "font-size": 7,
           "color": "#cfd3da",
           "text-valign": "bottom",
           "text-margin-y": 4,
           "text-wrap": "ellipsis",
-          "text-max-width": 80,
-          "text-opacity": (n) => (els.labels.checked || n.data("count") >= 20) ? 1 : 0,
+          "text-max-width": 90,
+          "text-opacity": (n) => (n.data("ratingCount") > 0 || n.selected()) ? 1 : 0,
         }},
         { selector: "edge", style: {
           "width": (e) => Math.min(6, 0.5 + 4 * e.data("weight")),
           "line-color": "#5a6270",
-          "opacity": 0.5,
+          "opacity": 0.4,
           "curve-style": "haystack",
         }},
-        { selector: "node.highlighted", style: { "border-color": "#fff", "border-width": 2 } },
+        { selector: "node.highlighted", style: { "border-color": "#fff", "border-width": 2, "text-opacity": 1 } },
         { selector: "edge.highlighted", style: { "line-color": "#e0a640", "opacity": 0.9, "width": (e) => Math.min(8, 1.5 + 5 * e.data("weight")) } },
         { selector: ".dimmed", style: { opacity: 0.12 } },
-        { selector: "node.selected", style: { "border-color": "#e0a640", "border-width": 3, "font-size": 12, "text-opacity": 1 } },
+        { selector: "node.selected", style: { "border-color": "#e0a640", "border-width": 3, "font-size": 11, "text-opacity": 1 } },
       ],
     });
 
@@ -383,11 +416,12 @@
     buildIndex();
     initControls();
     initCy();
+    sharedMatrix = computeSharedMatrix("all");
     cy.add(buildElements());
     updateStats();
     runLayout(false);
     els.loading.classList.add("hidden");
-    window.tagmap = { get cy() { return cy; }, tags, packages };
+    window.tagmap = { get cy() { return cy; }, packages, tags, computeSharedMatrix, sharedTagsOf };
   }
 
   document.addEventListener("DOMContentLoaded", init);
