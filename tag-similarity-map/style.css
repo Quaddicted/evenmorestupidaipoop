@@ -1,0 +1,187 @@
+:root {
+  --bg: #ffffff;
+  --fg: #222;
+  --muted: #666;
+  --accent: #4363d8;
+  --border: #ddd;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: system-ui, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+header {
+  padding: 0.75rem 1rem 0.25rem;
+}
+
+h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.25rem;
+}
+
+.subtitle {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.subtitle a { color: var(--accent); }
+
+main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem 0;
+}
+
+#controls {
+  width: 250px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-y: auto;
+}
+
+.control-group label {
+  display: block;
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-bottom: 0.2rem;
+}
+
+.control-group .value {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.control-group input[type="range"] {
+  width: 100%;
+  margin: 0;
+}
+
+.control-group input[type="search"] {
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.85rem;
+}
+
+.control-group.checkbox label {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.buttons {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.buttons button {
+  flex: 1;
+  padding: 0.4rem 0.5rem;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: #f6f6f6;
+  cursor: pointer;
+}
+
+.buttons button:hover:not(:disabled) { background: #ececec; }
+.buttons button:disabled { opacity: 0.5; cursor: default; }
+
+#status, #error {
+  font-size: 0.8rem;
+  margin: 0;
+}
+
+#status { color: var(--muted); }
+
+#error {
+  color: #b3001b;
+  white-space: pre-wrap;
+}
+
+#graph-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+#graph-container {
+  position: absolute;
+  inset: 0;
+}
+
+#tooltip {
+  position: absolute;
+  z-index: 10;
+  max-width: 340px;
+  max-height: 60%;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  padding: 0.5rem;
+  font-size: 0.8rem;
+  pointer-events: none;
+}
+
+#tooltip .pkg-image {
+  width: 100%;
+  border-radius: 4px;
+  margin-bottom: 0.4rem;
+}
+
+#tooltip table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+#tooltip th, #tooltip td {
+  text-align: left;
+  vertical-align: top;
+  padding: 0.15rem 0.3rem 0.15rem 0;
+}
+
+#tooltip th { white-space: nowrap; }
+
+footer {
+  padding: 0.25rem 1rem 0.5rem;
+}
+
+footer p {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+@media (max-width: 720px) {
+  main { flex-direction: column; }
+  #controls {
+    width: auto;
+    max-height: 40%;
+  }
+  #graph-wrap { min-height: 300px; }
+}

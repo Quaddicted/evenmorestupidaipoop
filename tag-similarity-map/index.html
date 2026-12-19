@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quaddicted Tag Similarity Map</title>
+  <meta name="description" content="A 2D map of relationships between singleplayer Quake packages on Quaddicted.com, built with Cytoscape.js from content-tag similarity.">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape@3.30.4/dist/cytoscape.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/layout-base@2.0.1/layout-base.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/cose-base@2.2.0/cose-base.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/cytoscape-fcose@2.2.0/cytoscape-fcose.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Quaddicted Tag Similarity Map</h1>
+    <p class="subtitle">
+      Every singleplayer Quake package on
+      <a href="https://www.quaddicted.com/" target="_blank" rel="noopener">Quaddicted.com</a>
+      with enough content tags is a node; edges connect packages whose content
+      tags are similar (Jaccard index). Data &amp; API by Quaddicted.com,
+      <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>.
+    </p>
+  </header>
+
+  <main>
+    <section id="controls" aria-label="Controls">
+      <div class="control-group">
+        <label for="search-input">Search</label>
+        <input id="search-input" type="search" placeholder="filename or title…" autocomplete="off" spellcheck="false">
+      </div>
+
+      <div class="control-group">
+        <label for="threshold-input">Similarity threshold <span id="threshold-value" class="value"></span></label>
+        <input id="threshold-input" type="range" min="0" max="100" value="30" step="1">
+      </div>
+
+      <div class="control-group">
+        <label for="topk-input">Top-k neighbors <span id="topk-value" class="value"></span></label>
+        <input id="topk-input" type="range" min="1" max="20" value="6" step="1">
+      </div>
+
+      <div class="control-group">
+        <label for="mintag-input">Min. tags <span id="mintag-value" class="value"></span></label>
+        <input id="mintag-input" type="range" min="1" max="10" value="3" step="1">
+      </div>
+
+      <div class="control-group">
+        <label for="nodesize-input">Node size <span id="nodesize-value" class="value"></span></label>
+        <input id="nodesize-input" type="range" min="50" max="300" value="100" step="5">
+      </div>
+
+      <div class="control-group checkbox">
+        <label><input id="hide-isolated-input" type="checkbox" checked> Hide isolated nodes</label>
+      </div>
+
+      <div class="control-group buttons">
+        <button id="relayout-button" type="button" title="Recompute the layout with the current graph">Relayout</button>
+        <button id="reload-button" type="button" title="Re-fetch data from the Quaddicted API">Reload data</button>
+      </div>
+
+      <p id="status" role="status" aria-live="polite"></p>
+      <p id="error" role="alert" hidden></p>
+    </section>
+
+    <section id="graph-wrap">
+      <div id="graph-container"></div>
+      <div id="tooltip" hidden></div>
+    </section>
+  </main>
+
+  <footer>
+    <p>
+      Hover a node for details · click a node to open its Quaddicted page ·
+      drag to pan · scroll to zoom. Tuning the sliders rebuilds the graph from
+      cached data without re-fetching.
+    </p>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
