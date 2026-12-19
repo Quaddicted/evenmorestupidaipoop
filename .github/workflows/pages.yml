@@ -1,0 +1,67 @@
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Build main site (auto-discovers subdirectory projects)
+        run: |
+          set -eu
+          # Always build the live site from main, even when triggered by a PR.
+          git checkout -q "$(git rev-parse origin/main)"
+          scripts/build-pages.sh /tmp/stage
+
+      - name: Build previews of open PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh pr list --state open --json number,headRefOid > /tmp/prs.json
+          jq -r '.[] | [.number, .headRefOid] | @tsv' /tmp/prs.json > /tmp/prs.tsv
+          while IFS=$'\t' read -r num sha; do
+            [ -n "$num" ] || continue
+            echo "Building preview for PR #$num ($sha)"
+            rm -rf /tmp/pr-src
+            mkdir -p /tmp/pr-src "/tmp/stage/pr-$num"
+            git archive "$sha" | tar -x -C /tmp/pr-src
+            scripts/build-pages.sh "/tmp/stage/pr-$num" /tmp/pr-src \
+              || echo "::warning::preview for PR #$num could not be built"
+          done < /tmp/prs.tsv
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: /tmp/stage
+
+      - uses: actions/deploy-pages@v4
+        id: deployment
