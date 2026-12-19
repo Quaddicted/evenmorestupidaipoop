@@ -61,6 +61,10 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
 
+    pub fn u8(&mut self) -> RResult<u8> {
+        self.take(1).map(|s| s[0])
+    }
+
     pub fn u16(&mut self) -> RResult<u16> {
         let b = self.take(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))

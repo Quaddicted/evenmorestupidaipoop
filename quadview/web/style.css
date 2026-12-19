@@ -168,3 +168,17 @@ pre.text-view {
 
 .spin { display: inline-block; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* demo player */
+.demo-controls { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.log-list { padding: 8px 10px; font-size: 13px; line-height: 1.7; }
+.log-row { display: flex; gap: 8px; }
+.log-time { color: var(--text-dim); min-width: 48px; text-align: right; }
+.log-row.center .log-text { color: #ffd234; }
+.chip { display: inline-block; width: 14px; height: 14px; border-radius: 3px; border: 1px solid #0006; vertical-align: middle; }
+
+/* progs disassembly */
+.disasm-block { background: #0b0d12; border: 1px solid var(--border); margin: 6px 16px; padding: 8px 12px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.55; max-height: 300px; overflow: auto; }
+.disasm-head { color: #ff9d3c; margin-bottom: 6px; font-family: system-ui, sans-serif; }
+.disasm-block .da { color: var(--text-dim); display: inline-block; min-width: 40px; }
+.disasm-block .do { color: #5aa7ff; display: inline-block; min-width: 90px; }

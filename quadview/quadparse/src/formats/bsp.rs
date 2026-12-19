@@ -39,6 +39,7 @@ const LUMP_TEXINFO: usize = 6;
 const LUMP_FACES: usize = 7;
 const LUMP_EDGES: usize = 12;
 const LUMP_SURFEDGES: usize = 13;
+const LUMP_LIGHTING: usize = 8;
 const LUMP_MODELS: usize = 14;
 const NUM_LUMPS: usize = 15;
 
@@ -65,6 +66,12 @@ pub struct Bsp {
     pub tex_pixels: Vec<u8>,
     pub positions: Vec<f32>,
     pub uvs: Vec<f32>,
+    /// Per-corner lightmap colors (rgb floats, same layout as positions).
+    pub colors: Vec<f32>,
+    /// True when at least one face had sampled lightmap data.
+    pub has_lighting: bool,
+    /// Description of the lighting source, e.g. " (colored lighting from .lit)".
+    pub lighting_label: String,
     pub groups: Vec<u32>,
     pub num_triangles: usize,
     pub entities: String,
@@ -105,6 +112,13 @@ struct MipTex {
 }
 
 pub fn parse(data: &[u8]) -> RResult<Bsp> {
+    parse_with_lit(data, None)
+}
+
+/// Parse a BSP, applying a companion .lit file (colored lighting) when given.
+/// The .lit must start with "QLIT" + version 1 and hold 3 bytes per byte of
+/// the BSP's lighting lump.
+pub fn parse_with_lit(data: &[u8], lit_data: Option<&[u8]>) -> RResult<Bsp> {
     let mut warnings = Vec::new();
     if data.len() < 8 {
         return err("file too small to be a BSP");
@@ -281,6 +295,8 @@ pub fn parse(data: &[u8]) -> RResult<Bsp> {
         firstedge: i32,
         numedges: i32,
         texinfo: i32,
+        styles: [u8; 4],
+        lightofs: i32,
     }
     let mut faces = Vec::with_capacity(nfaces);
     for _ in 0..nfaces {
@@ -291,7 +307,6 @@ pub fn parse(data: &[u8]) -> RResult<Bsp> {
                 let firstedge = fr.i32()?;
                 let numedges = fr.i16()? as i32;
                 let texinfo = fr.i16()? as i32;
-                fr.skip(8)?; // styles[4] + lightofs
                 (firstedge, numedges, texinfo)
             }
             _ => {
@@ -300,11 +315,42 @@ pub fn parse(data: &[u8]) -> RResult<Bsp> {
                 let firstedge = fr.i32()?;
                 let numedges = fr.i32()?;
                 let texinfo = fr.i32()?;
-                fr.skip(8)?; // styles[4] + lightofs
                 (firstedge, numedges, texinfo)
             }
         };
-        faces.push(Face { firstedge, numedges, texinfo });
+        let mut styles = [0u8; 4];
+        for s in &mut styles {
+            *s = fr.u8()?;
+        }
+        let lightofs = fr.i32()?;
+        faces.push(Face { firstedge, numedges, texinfo, styles, lightofs });
+    }
+
+    // ---- lighting (lightmaps, optionally colored by a .lit file) ----
+    let l = lumps[LUMP_LIGHTING];
+    let lightdata = &data[l.ofs as usize..(l.ofs + l.len) as usize];
+    let mut lit_rgb: Option<&[u8]> = None;
+    let mut lit_label = String::new();
+    if let Some(lit) = lit_data {
+        if lit.len() < 8 || &lit[0..4] != b"QLIT" {
+            warnings.push("companion .lit file has a bad magic, ignoring it".into());
+        } else {
+            let version = i32::from_le_bytes([lit[4], lit[5], lit[6], lit[7]]);
+            if version != 1 {
+                warnings.push(format!(
+                    "companion .lit has unsupported version {version} (LDR is 1), ignoring it"
+                ));
+            } else if lit.len() != 8 + lightdata.len() * 3 {
+                warnings.push(format!(
+                    "companion .lit size {} does not match the map's lighting lump ({}), ignoring it",
+                    lit.len(),
+                    8 + lightdata.len() * 3
+                ));
+            } else {
+                lit_rgb = Some(&lit[8..]);
+                lit_label = " (colored lighting from .lit)".into();
+            }
+        }
     }
 
     // ---- models: we render model 0 (world) ----
@@ -340,6 +386,8 @@ pub fn parse(data: &[u8]) -> RResult<Bsp> {
     // ---- build mesh + coverage ----
     let mut positions: Vec<f32> = Vec::new();
     let mut uvs: Vec<f32> = Vec::new();
+    let mut colors: Vec<f32> = Vec::new();
+    let mut has_lighting = false;
     let mut groups: Vec<u32> = Vec::new(); // [texIndex, firstTri, triCount]
     let mut num_triangles: usize = 0;
 
@@ -410,10 +458,88 @@ pub fn parse(data: &[u8]) -> RResult<Bsp> {
             groups.extend_from_slice(&[ti as u32, num_triangles as u32, tri_count as u32]);
         }
         num_triangles += tri_count;
+
+        // ---- per-corner lightmap sampling ----
+        // face extents in lightmap space
+        let mut smin = f32::MAX;
+        let mut smax = f32::MIN;
+        let mut tmin = f32::MAX;
+        let mut tmax = f32::MIN;
+        for c in &fan {
+            smin = smin.min(c.1);
+            smax = smax.max(c.1);
+            tmin = tmin.min(c.2);
+            tmax = tmax.max(c.2);
+        }
+        // lightmap grid: 16 texture units per sample, one border sample
+        let lm_smin = (smin / 16.0).floor();
+        let lm_tmin = (tmin / 16.0).floor();
+        let lm_width = ((smax / 16.0).ceil() - lm_smin) as usize + 1;
+        let lm_height = ((tmax / 16.0).ceil() - lm_tmin) as usize + 1;
+        let mut nstyles = 0usize;
+        for s in &f.styles {
+            if *s != 255 {
+                nstyles += 1;
+            }
+        }
+        let lm_valid = f.lightofs >= 0
+            && nstyles > 0
+            && !lightdata.is_empty()
+            && (f.lightofs as usize)
+                + lm_width * lm_height * nstyles
+                <= lightdata.len();
+        let sample_color = |su: usize, sv: usize, style: usize| -> [f32; 3] {
+            let idx = f.lightofs as usize + (sv * lm_width + su) + style * lm_width * lm_height;
+            if let Some(rgb) = lit_rgb {
+                let idx = f.lightofs as usize + (sv * lm_width + su) + style * lm_width * lm_height;
+                let ri = idx * 3;
+                if ri + 2 >= rgb.len() {
+                    return [255.0, 255.0, 255.0];
+                }
+                [rgb[ri] as f32, rgb[ri + 1] as f32, rgb[ri + 2] as f32]
+            } else {
+                if idx >= lightdata.len() {
+                    return [255.0, 255.0, 255.0];
+                }
+                let v = lightdata[idx] as f32;
+                [v, v, v]
+            }
+        };
+
         for i in 1..fan.len() - 1 {
             for c in [fan[0], fan[i], fan[i + 1]] {
                 positions.extend_from_slice(&c.0 .0);
                 uvs.extend_from_slice(&[c.1, c.2]);
+                if lm_valid {
+                    has_lighting = true;
+                    // nearest-sample the lightmap at this corner
+                    let su = (((c.1 / 16.0 - lm_smin) as i32) + 1)
+                        .clamp(0, lm_width as i32 - 1) as usize;
+                    let sv = (((c.2 / 16.0 - lm_tmin) as i32) + 1)
+                        .clamp(0, lm_height as i32 - 1) as usize;
+                    let mut rgb = [0.0f32; 3];
+                    let mut n = 0usize;
+                    for style in 0..4 {
+                        if f.styles[style] == 255 {
+                            break;
+                        }
+                        let s = sample_color(su, sv, style);
+                        rgb[0] += s[0];
+                        rgb[1] += s[1];
+                        rgb[2] += s[2];
+                        n += 1;
+                    }
+                    if n == 0 {
+                        n = 1;
+                    }
+                    // GLQuake-style overbright: 2x light, clamped
+                    for k in 0..3 {
+                        colors.push((rgb[k] / n as f32 * 2.0).min(255.0) / 255.0);
+                    }
+                } else {
+                    // fullbright corner
+                    colors.extend_from_slice(&[1.0, 1.0, 1.0]);
+                }
             }
         }
     }
@@ -489,6 +615,9 @@ pub fn parse(data: &[u8]) -> RResult<Bsp> {
 
     Ok(Bsp {
         format: flavor,
+        colors,
+        has_lighting,
+        lighting_label: lit_label,
         texture_stats,
         tex_pixels,
         positions,

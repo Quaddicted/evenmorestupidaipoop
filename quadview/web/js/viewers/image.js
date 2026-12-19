@@ -1,5 +1,6 @@
 import * as qp from '../../pkg/quadparse.js';
 import { toolbar, body, rgbaToCanvas } from '../scene.js';
+import { decodeTGA } from '../tga.js';
 
 export class ImageViewer {
   constructor(content, node, kind) {
@@ -19,6 +20,12 @@ export class ImageViewer {
         : header
           ? 'dimensions read from lmp header (or guessed)'
           : 'dimensions guessed (headerless lmp)';
+    } else if (kind === 'tga') {
+      const t = decodeTGA(node.buf);
+      width = t.width;
+      height = t.height;
+      rgba = t.rgba;
+      meta = `tga ${width}×${height}${t.x0 || t.y0 ? `, origin ${t.x0},${t.y0}` : ''}`;
     } else if (kind === 'wal') {
       const wal = qp.parse_wal(node.buf, node.palette || undefined);
       width = wal.width();

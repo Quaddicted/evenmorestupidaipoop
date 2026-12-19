@@ -4,6 +4,9 @@ import { ImageViewer } from './viewers/image.js';
 import { BspViewer } from './viewers/bsp.js';
 import { MdlViewer } from './viewers/mdl.js';
 import { AudioViewer } from './viewers/audio.js';
+import { SprViewer } from './viewers/spr.js';
+import { DemViewer } from './viewers/dem.js';
+import { ProgsViewer } from './viewers/progs.js';
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -187,7 +190,7 @@ function renderFileRow(f, archiveNode) {
   const row = document.createElement('div');
   row.className = 'tree-row';
   const ext = extOf(f.name);
-  const icon = { bsp: '🗺️', mdl: '🗿', lmp: '🖼️', wal: '🖼️', pak: '📦', zip: '📦', pk3: '📦', txt: '📄', wav: '🎵', ogg: '🎵', oga: '🎵', opus: '🎵', mp3: '🎵', aiff: '🎵' }[ext] || '📄';
+  const icon = { bsp: '🗺️', mdl: '🗿', lmp: '🖼️', wal: '🖼️', tga: '🖼️', pak: '📦', zip: '📦', pk3: '📦', txt: '📄', wav: '🎵', ogg: '🎵', oga: '🎵', opus: '🎵', mp3: '🎵', aiff: '🎵', spr: '✨', dem: '🎬', dat: '📜', lit: '💡' }[ext] || '📄';
   row.innerHTML =
     `<span class="caret"></span> <span>${icon} ${esc(baseName(f.name))}</span>` +
     (['pak', 'zip', 'pk3', 'bsp', 'mdl'].includes(ext) ? '<span class="badge">view</span>' : '') +
@@ -198,7 +201,15 @@ function renderFileRow(f, archiveNode) {
     setStatus(`extracting ${baseName(f.name)}…`);
     try {
       const buf = qp.archive_extract(archiveNode.buf, f.index);
-      const node = { label: baseName(f.name), fullName: f.name, size: buf.length, buf, palette: archiveNode.palette };
+      const node = { label: baseName(f.name), fullName: f.name, size: buf.length, buf, palette: archiveNode.palette, archive: archiveNode };
+      if (ext === 'bsp') {
+        // companion .lit (colored lighting) next to the map
+        const litName = f.name.replace(/\.bsp$/i, '.lit');
+        const litEntry = archiveNode.entries.find((e) => e.name.toLowerCase() === litName.toLowerCase());
+        if (litEntry) {
+          try { node.lit = qp.archive_extract(archiveNode.buf, archiveNode.entries.indexOf(litEntry)); } catch { /* ignore */ }
+        }
+      }
       if (qp.is_archive(buf)) {
         // nested archive: expand inline as a sub-tree replacing the row's subtree
         const wrap = document.createElement('div');
@@ -235,7 +246,22 @@ function viewFile(node) {
   const ext = extOf(node.label);
   switch (ext) {
     case 'bsp':
-      currentViewer = new BspViewer(content, node);
+      currentViewer = new BspViewer(content, node, node.lit || null);
+      break;
+    case 'spr':
+      currentViewer = new SprViewer(content, node);
+      break;
+    case 'dem':
+      currentViewer = new DemViewer(content, node);
+      break;
+    case 'dat':
+      currentViewer = new ProgsViewer(content, node);
+      break;
+    case 'tga':
+      currentViewer = new ImageViewer(content, node, 'tga');
+      break;
+    case 'lit':
+      currentViewer = new TextViewer(content, { ...node, label: node.label + ' — pairs with the same-named .bsp' }, true);
       break;
     case 'mdl':
       currentViewer = new MdlViewer(content, node);

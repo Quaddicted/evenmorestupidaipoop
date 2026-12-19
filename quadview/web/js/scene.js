@@ -38,6 +38,7 @@ export class Scene3D {
     this._raf = () => {
       this._id = requestAnimationFrame(this._raf);
       const dt = this._clock.getDelta();
+      this._updateFly(dt);
       this.controls.update();
       if (this.onFrame) this.onFrame(dt);
       this.renderer.render(this.scene, this.camera);
@@ -66,6 +67,118 @@ export class Scene3D {
   }
 
   setInfo(text) { this.info.textContent = text; }
+
+  /// --- WASD fly mode ---
+  /// Click the canvas to lock the pointer, then fly with WASD + mouse look.
+  /// Space/C or Q/E move up/down, Shift boosts, Esc returns to orbit mode.
+  enableFlyMode() {
+    if (this._fly) return;
+    this._fly = { keys: new Set(), yaw: 0, pitch: 0 };
+    const e = new THREE.Euler().setFromQuaternion(this.camera.quaternion, 'YXZ');
+    this._fly.yaw = e.y;
+    this._fly.pitch = e.x;
+    this.controls.enabled = false;
+    const canvas = this.renderer.domElement;
+    canvas.style.cursor = 'crosshair';
+    this._flyLock = () => canvas.requestPointerLock();
+    canvas.addEventListener('click', this._flyLock);
+    this._flyKey = (ev) => {
+      if (ev.repeat) return;
+      const k = ev.code;
+      if (document.pointerLockElement === canvas) {
+        if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'KeyC', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'].includes(k)) {
+          this._fly.keys.add(k);
+          if (k === 'Space') ev.preventDefault();
+        }
+      }
+    };
+    this._flyKeyUp = (ev) => this._fly.keys.delete(ev.code);
+    this._flyLook = (ev) => {
+      if (document.pointerLockElement !== canvas) return;
+      this._fly.yaw -= ev.movementX * 0.0022;
+      this._fly.pitch -= ev.movementY * 0.0022;
+      const lim = Math.PI / 2 - 0.01;
+      this._fly.pitch = Math.max(-lim, Math.min(lim, this._fly.pitch));
+    };
+    this._flyLockChange = () => {
+      if (document.pointerLockElement === canvas) {
+        this.setInfo('WASD move · Space/C up · Q/E down · Shift fast · Esc exit fly mode');
+      } else {
+        this.setInfo(this._infoText || '');
+      }
+    };
+    window.addEventListener('keydown', this._flyKey);
+    window.addEventListener('keyup', this._flyKeyUp);
+    document.addEventListener('mousemove', this._flyLook);
+    document.addEventListener('pointerlockchange', this._flyLockChange);
+  }
+
+  disableFlyMode() {
+    if (!this._fly) return;
+    const canvas = this.renderer.domElement;
+    canvas.style.cursor = '';
+    canvas.removeEventListener('click', this._flyLock);
+    window.removeEventListener('keydown', this._flyKey);
+    window.removeEventListener('keyup', this._flyKeyUp);
+    document.removeEventListener('mousemove', this._flyLook);
+    document.removeEventListener('pointerlockchange', this._flyLockChange);
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
+    this._fly = null;
+    this.controls.enabled = true;
+    this.setInfo(this._infoText || '');
+  }
+
+  flyEnabled() {
+    return !!this._fly;
+  }
+
+  /// Fly speed (world units per second); defaults to something scene-sized.
+  setFlySpeed(v) { this._flySpeed = v; }
+
+  _updateFly(dt) {
+    if (!this._fly || document.pointerLockElement !== this.renderer.domElement) return;
+    const f = this._fly;
+    this.camera.quaternion.setFromEuler(new THREE.Euler(f.pitch, f.yaw, 0, 'YXZ'));
+    const speed = (this._flySpeed || 320) * (f.keys.has('ShiftLeft') || f.keys.has('ShiftRight') ? 4 : 1);
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    const right = new THREE.Vector3().crossVectors(dir, this.camera.up).normalize();
+    const up = this.camera.up.clone();
+    const move = new THREE.Vector3();
+    if (f.keys.has('KeyW')) move.add(dir);
+    if (f.keys.has('KeyS')) move.sub(dir);
+    if (f.keys.has('KeyD')) move.add(right);
+    if (f.keys.has('KeyA')) move.sub(right);
+    if (f.keys.has('Space') || f.keys.has('KeyC')) move.add(up);
+    if (f.keys.has('KeyQ') || f.keys.has('KeyE')) move.sub(up);
+    if (move.lengthSq() > 0) {
+      move.normalize().multiplyScalar(speed * dt);
+      this.camera.position.add(move);
+    }
+  }
+
+  setInfo(text) {
+    this._infoText = text;
+    this.info.textContent = text;
+  }
+
+  /// A small toolbar button that toggles fly mode.
+  flyToggleButton() {
+    const btn = document.createElement('button');
+    btn.className = 'tab-btn';
+    btn.textContent = 'Fly (WASD)';
+    btn.title = 'Click the 3D view, then fly with WASD';
+    btn.addEventListener('click', () => {
+      if (this.flyEnabled()) {
+        this.disableFlyMode();
+        btn.classList.remove('active');
+      } else {
+        this.enableFlyMode();
+        btn.classList.add('active');
+      }
+    });
+    return btn;
+  }
 
   dispose() {
     cancelAnimationFrame(this._id);
@@ -149,6 +262,11 @@ export function body(content) {
   b.className = 'viewer-body';
   content.appendChild(b);
   return b;
+}
+
+/// One <tr> with a label and value cell, for small info tables.
+export function buildRow(label, value) {
+  return `<tr><td class="num" style="text-align:left;padding-right:24px"><strong>${label}</strong></td><td>${value}</td></tr>`;
 }
 
 export function warningsBar(content, text) {
