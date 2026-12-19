@@ -300,15 +300,26 @@
       return;
     }
     setStatus("computing layout…");
-    const layout = cy.layout({
-      name: "fcose",
-      animate: true,
-      animationDuration: 600,
-      nodeSeparation: 120,
-      idealEdgeLength: 80,
-      padding: 40,
-      quality: "default",
-    });
+    const layout = cy.layout(
+      fcoseAvailable
+        ? {
+            name: "fcose",
+            animate: true,
+            animationDuration: 600,
+            nodeSeparation: 120,
+            idealEdgeLength: 80,
+            padding: 40,
+            quality: "default",
+          }
+        : {
+            name: "cose",
+            animate: true,
+            animationDuration: 600,
+            nodeRepulsion: 8000,
+            idealEdgeLength: 80,
+            padding: 40,
+          },
+    );
     layout.one("layoutstop", () => {
       statusEl.textContent = statusEl.textContent.replace("computing layout… ", "");
     });
@@ -442,9 +453,20 @@
     }
   }
 
+  let fcoseAvailable = false;
   if (typeof cytoscape !== "function") {
     showError("Cytoscape.js failed to load from the CDN. Check your connection and reload the page.");
   } else {
+    if (typeof window.cytoscapeFcose === "function") {
+      try {
+        cytoscape.use(window.cytoscapeFcose);
+        fcoseAvailable = true;
+      } catch (err) {
+        console.warn("fCoSE registration failed, falling back to CoSE:", err);
+      }
+    } else {
+      console.warn("cytoscape-fcose not loaded, falling back to the built-in CoSE layout.");
+    }
     loadData(false);
   }
 })();
